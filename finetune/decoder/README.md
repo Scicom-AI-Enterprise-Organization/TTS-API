@@ -37,6 +37,7 @@ Each clip was encoded and decoded with the released codec, then held against its
 | `prep_inputs.py` | for `--encoder`: the 16 kHz audio and w2v-BERT features beside each prepared part |
 | `parts.py` | the decoder taken apart: the frozen pieces, the trainable backbone, save and load |
 | `data.py` | reads what `prep.py` wrote; crops of one length, so nothing is padded |
+| `guard.py` | two small losses: hold the band above `--guard-lo` to the released decoder (`hb`), charge only the worst short level errors (`se`) |
 | `disc.py` | multi-period and multi-resolution discriminators |
 | `train.py` | the training loop (multi-scale log-mel, multi-resolution STFT `st`, texture `tx`, harmonics `hm`, least-squares GAN, feature matching, EMA); `--lm-codes` mixes in the model's codes |
 | `check.py` | decodes prepared codes with a decoder and counts dropouts and shortfalls against the recordings; `--robotic` adds a robotic-speech scorer, `--encoder` re-encodes first |
@@ -116,6 +117,36 @@ Two options were added after the revert. Neither has produced a decoder that bea
 On 31 held-out clips with real codes the chosen decoder drops no word (released: 1 clip) and reads 16.5 / 28.8
 shortfalls a minute (released 28.6 / 59.3). It is 3.1 hours of one voice: the other voices and Mandarin were checked
 by speech recognition only.
+
+## Guard the band, repair the dips (2026-12-28; no listening verdict yet)
+
+Every fine-tune above lost to the released decoder at 4 to 8 kHz. This recipe drops the GAN and the STFT, texture and
+harmonics losses, and changes as little as it can. The idea came from Codex, which was asked for new losses after a
+blind listening test.
+
+```bash
+python -m finetune.decoder.train --data /data/dec --out /runs/guard --mix studio=1 --lm-codes 0.5 --route --no-gan \
+    --w ml=2,se=1,hb=4 --guard-lo 1000 --lr 1e-5 --warmup 200 --steps 3000 --keep-every 500 --frames 4800
+```
+
+- **`hb` (`HighBandGuard`)** holds the band from `--guard-lo` to 10 kHz to the released decoder on the same codes. A gain
+  within 10 % is free. On recordings it skips the places where the released decoder itself drops out.
+- **`se` (`ShortErrors`)** charges only the worst 5 % of short level errors against the recording: more than 4 dB short
+  or 6 dB over, on 12 and 32 ms windows.
+- **`--route`**: a step uses real codes against the recording, or the model's codes against the released decoder. The
+  model's codes never see the recording.
+
+| 10 long served takes; shortfalls on 31 held-out clips | harmonics 1 to 4 kHz, dB | harmonics 4 to 8 kHz, dB | shortfalls a minute, low / mid |
+|---|---|---|---|
+| released decoder | 8.61 | 3.77 | 28.6 / 59.3 |
+| `se` and mel, no guard | 7.87 | 3.60 | 2.5 / 6.1 |
+| guard from 4 kHz | 8.10 | 3.75 | 4.6 / 11.6 |
+| guard from 1 kHz | 8.51 | 3.70 | 4.1 / 22.2 |
+
+- **The guard does what it says:** without it the same recipe loses the harmonics again.
+- **Where the guard stops, the change goes.** From 4 kHz it moved to 1 to 4 kHz. From 1 kHz, the level above 5 kHz in
+  voiced frames rose 1.2 to 1.7 dB, and the guard ends at 10 kHz.
+- One held-out clip of 31 still has a dropout, as with the released decoder.
 
 ## Training the encoder too (`train.py --encoder`)
 

@@ -23,6 +23,13 @@ and by listening, not by loss.
   tx    texture: the amount of frame-to-frame and bin-to-bin movement of the log spectrum, matched to the recording's
         (off by default). `ml` and `st` alone took the released decoder's grain from 6.9 to 4.8 dB in 2,000 steps
 
+  hb    4 to 10 kHz held to the released decoder on the same codes    se   only the worst short dropouts and bursts against
+        the recording (both off by default, finetune/decoder/guard.py; `--route --no-gan --w ml=2,se=1,hb=4 --lr 1e-5`)
+
+`--route`: a step uses either real codes against the recording (all losses, `hb` only where the released decoder is
+right) or the model's codes (`--lm-codes` = share of such steps) against the released decoder through `hb` alone. The
+model's codes equal the recording's in 2 % of frames, so the recording is a poor target for them.
+
 `--d-warmup N`: for the first N steps only the discriminators train. They start from random weights while the decoder
 does not, and without this the spectral losses pull the decoder smooth before the discriminators can object. Each eval
 prints `grain` (5 to 11 kHz) and `grain_lo`: how much the spectrum changes from frame to frame; the recordings' own
@@ -52,6 +59,7 @@ import torch
 
 from .data import AudioCodes
 from .disc import Discriminators, d_loss, g_loss
+from .guard import HighBandGuard, ShortErrors
 from .parts import SR, Decoder, Encoder, Frozen, load_codec, quantize, save_decoder
 
 
@@ -226,6 +234,8 @@ def main():
     ap.add_argument('--lr-enc', type=float, default=0.0, help='encoder (default: --lr)')
     ap.add_argument('--stay', type=float, default=1.0, help='weight of the pull toward the released encoder (with --encoder)')
     ap.add_argument('--lm-codes', type=float, default=0.0, help="share of crops with the language model's codes (see the docstring)")
+    ap.add_argument('--route', action='store_true', help='recordings teach on real codes only; on the model\'s codes the released decoder is the target (see the docstring)')
+    ap.add_argument('--guard-lo', type=int, default=4000, help='where the `hb` guard starts, Hz')
     ap.add_argument('--d-warmup', type=int, default=0, help='steps in which only the discriminators train')
     ap.add_argument('--tx-time', action='store_true', help='texture loss over time only, not over neighbouring bins')
     ap.add_argument('--no-gan', action='store_true')
@@ -277,6 +287,8 @@ def main():
     dev_lm = [tuple(x.to(dev) for x in dev_set.batch(drng, 250, 16, lm=1.0)) for _ in range(6)] if use_lm else []
     mm, mel, ms, tx = MultiMel(dev), mel_fn(dev), MultiSTFT(dev), Texture(dev, bins=not a.tx_time)
     hm = Harmonics(dev)
+    hb, se = HighBandGuard(dev, lo=a.guard_lo), ShortErrors(dev)
+    assert not (a.route and a.encoder), '--route is for the decoder alone'
     with torch.no_grad():                                             # what the released decoder scores on the same clips
         ref = {'ml': 0.0, 'mel': 0.0, 'db': 0.0}
         for b in dev_batches:
@@ -321,7 +333,11 @@ def main():
 
     for step in range(1, a.steps + 1):
         F = rng.randint(a.min_len, a.max_len)
-        b = [x.to(dev) for x in train.batch(rng, F, max(2, a.frames // F), mix, lm=a.lm_codes)]
+        share, on_lm = a.lm_codes, False
+        if a.route:                                                    # one kind of codes per step
+            on_lm = rng.random() < a.lm_codes
+            share = float(on_lm)
+        b = [x.to(dev) for x in train.batch(rng, F, max(2, a.frames // F), mix, lm=share)]
         codes, yr = b[0], b[1]
         g_on = step > a.d_warmup
         if E is None:
@@ -329,7 +345,12 @@ def main():
                 e = fz.emb(codes)
             with torch.set_grad_enabled(g_on):
                 y = fz.wave(*G(e))
-            parts = {'ml': mm(y, yr)}
+            parts = {} if on_lm else {'ml': mm(y, yr)}
+            if W.get('se') and not on_lm:
+                parts['se'] = se(y, yr)
+            if W.get('hb'):
+                rel = fz.released(codes)
+                parts['hb_lm' if on_lm else 'hb'] = hb(y, rel, None if on_lm or not a.route else se.trusted(rel, yr))
         else:
             z = E(codec, b[2], b[3])
             q, new = quantize(codec, z)
@@ -342,11 +363,11 @@ def main():
             parts = {'ml': mm(y, yr), 'stay': torch.nn.functional.mse_loss(proj(z), proj(z0))}
         if W.get('kd'):
             parts['kd'] = (mel(y) - mel(fz.released(codes))).abs().mean()
-        if W.get('st'):
+        if W.get('st') and not on_lm:
             parts['st'] = ms(y, yr)
-        if W.get('tx'):
+        if W.get('tx') and not on_lm:
             parts['tx'] = tx(y, yr)
-        if W.get('hm'):
+        if W.get('hm') and not on_lm:
             parts['hm'] = hm(y, yr)
         for g in opt.param_groups:
             g['lr'] = g['base'] * sched(max(step - a.d_warmup, 0))
@@ -367,7 +388,7 @@ def main():
                 parts['adv'], parts['fm'] = g_loss(real, D(sf_), ls)
                 D.requires_grad_(True)
             run['d'] = run.get('d', 0.0) + float(dl.detach())
-        loss = sum(W.get(k, 0.0) * v for k, v in parts.items())
+        loss = sum(W.get(k[:2] if k == 'hb_lm' else k, 0.0) * v for k, v in parts.items())
         gn = 0.0
         if g_on:
             opt.zero_grad(set_to_none=True)
