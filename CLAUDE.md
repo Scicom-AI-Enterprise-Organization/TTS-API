@@ -297,6 +297,14 @@ is untouched** and the VoxCPM2 API is a second entry point with the same routes 
   other digits: 7 of 180 -> 0; 12 capital words 25 -> 45 of 48; first byte about 0.3 s earlier on
   phone lines, which no longer need the LLM. The reply check now reads "double" and "triple",
   looks at spaced groups, and rejects a digit added next to a right number.
+  **Dates, names in capitals and clear spellings (2026-12-28):** `date_words()` writes `03/04/2027` as "the 3rd of April 2027"
+  (Malay "3 April 2027", day first; not after ticket, reference, code and the like) and `RM0.05` as "5 sen".
+  `names_in_capitals()` and `sayable_capitals()` turn SURESH into Suresh, never after a word that announces a code (OTP,
+  password, kod) and never an organisation (ASEAN, SOCSO). `voice_spelling()` is the last step, on the reply and on the paths
+  that skip the LLM: "five G, Roam", "dot o r g", "A M", "triple w", "R E F", each picked because a blind listening model
+  heard it right 6 of 6 where the plain spelling failed. It is about this TTS model's voice, so `app/voxcpm_main.py` does not
+  have it. Order: `ic_words`, `phone_words`, `date_words`, then the capitals. On 60 lines written for this by another model,
+  blind: fully clear 25 -> 44, wrong or doubtful 25 -> 7 (six of the 7 a lone SURESH, whose rule came after that run).
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
   lakhs below 10⁷, `ta_attach()` glues case suffixes: 2024ல் → …நான்கில்), `lang.py` (script → zh/ta;

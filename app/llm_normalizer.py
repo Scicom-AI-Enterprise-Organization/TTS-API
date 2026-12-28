@@ -654,11 +654,11 @@ def ic_words(text, context=(), spans=None):
 # with repeated digits (2026-12-28) the LLM wrote a digit too many or too few in 5, and in one
 # unbroken string the TTS LM loses count of the run (011-3333 3338: 5 of 6 takes).
 _PHONE_WRITTEN = re.compile(
-    r'(?<![\w./@+#=&%-])(?<![^a-zA-Z]:)(?<!\d )(?:'
+    r'(?<![\w./@+#=&%-])(?<![^a-zA-Z]:)(?:(?<=/\d{4} )|(?<!\d ))(?:'
     r'(?P<cc>\+?60)[- ]?(?P<area>1\d|[3-79]|8\d)[- ]?(?P<rest>\d{3,4}[- ]?\d{3,4})'
     r'|(?P<area0>01\d|0[3-79]|08\d)[- ]?(?P<rest0>\d{3,4}[- ]?\d{3,4})'
     r'|(?P<toll>1[- ]?[38]00)[- ]?(?P<rest1>\d{2}[- ]?\d{4})'
-    r')(?![\w@/-])(?!\.\w)(?! \d{2})')
+    r')(?![\w@/-])(?!\.\w)(?! \d{2}(?!/\d\d?/\d{4}))')
 _PHONE_LABEL = re.compile(
     r'(?i)(?<![a-z])(?:phone|telephone|telefon|tel|mobile|hotline|call|contact|whatsapp|dial|hubungi|bimbit|talian)(?![a-z])')
 _NOT_PHONE_LABEL = re.compile(
@@ -755,6 +755,120 @@ def plain_capitals(text):
         return ' '.join(words)
     out = _CAPITALS.sub(small, text)
     return out[:1].upper() + out[1:] if text[:1].isupper() else out
+
+
+# Dates and sen the LLM reads badly, put in words it reads well: "03/04/2027" in English came back
+# digit by digit, "RM0.05" as "zero point zero five ringgit". Day before month, as Malaysia writes it.
+_DATE_WRITTEN = re.compile(r'(?i)(\bthe )?(?<![\w./@#=&%?+:-])(\d{1,2})([/-])(\d{1,2})\3((?:19|20)\d\d)(?![\w@/-])(?!\.\w)')
+_NUMBER_LABEL = re.compile(
+    r'(?i)(?<![a-z])(?:ticket|tiket|reference|rujukan|ref|serial|siri|tracking|code|kod|account|akaun|'
+    r'(?:nombor |no )(?:invois|pesanan|kes|polisi)|(?:order|invoice|policy|case) (?:number|no))'
+    r'(?: (?:number|numbers|no\.?|id|is|ialah|adalah|anda|saya|your|my)){0,3}[:# ]*$')
+_MONTHS = {'en': 'January February March April May June July August September October November December'.split(),
+           'ms': 'Januari Februari Mac April Mei Jun Julai Ogos September Oktober November Disember'.split()}
+_SEN = re.compile(r'(?<![\w./@#=&%+?-])RM ?0\.(\d\d)(?![\w/@%-])(?!\.\w)')
+
+
+def date_words(text, context=()):
+    """"03/04/2027" -> "the 3rd of April 2027" or "3 April 2027", and "RM0.05" -> "5 sen", in Malay or English text."""
+    if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
+        return text
+    lang = sentence_language(text, context) or 'en'
+
+    def spoken(m):
+        day, month, year = int(m.group(2)), int(m.group(4)), int(m.group(5))
+        # "My reference is 08/12/2026", "Ticket 03-04-2027": a number shaped like a date
+        # and "03 12-12-2027", a phone number's tail
+        if m.group(3) == '-' and re.search(r'\d ?$', text[:m.start(2)]) or _NUMBER_LABEL.search(re.split(r'[.;!?\n]\s|\d', re.sub(r'(?i)\bno\.', 'no', text[:m.start(2)]))[-1]):
+            return m.group(0)
+        if not 1 <= month <= 12 or not 1 <= day <= calendar.monthrange(year, month)[1]:
+            return m.group(0)
+        if lang == 'ms':
+            return f'{m.group(1) or ""}{day} {_MONTHS[lang][month - 1]} {year}'
+        th = 'th' if day in (11, 12, 13) else {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th')      # "3 April" is read "three April"
+        return f'{m.group(1) or "the "}{day}{th} of {_MONTHS[lang][month - 1]} {year}'
+    return _SEN.sub(lambda m: f'{int(m.group(1))} sen' if int(m.group(1)) else m.group(0), _DATE_WRITTEN.sub(spoken, text))
+
+
+# A name in capitals ("NAVIN A/L SURESH") comes out as other syllables ("shersh", 5 of 6 takes;
+# "Suresh" 6 of 6 right). Only where the sentence says a name is coming, or bin / a/l joins it.
+_NAME_RUN = re.compile(r"(?<![\w./@#&%+=:_-])[A-Z][A-Z']*(?:[ ]+(?:[aA]/[lLpP]|[sSdD]/[oO]|bin|binti|anak(?: lelaki| perempuan)?|[A-Z][A-Z']*))+"
+                       r"(?![\w/@#&%+=_-])(?!\.\w)")
+_NAME_ALONE = re.compile(r"(?:(?<=\b[Ee]ncik )|(?<=\b[Pp]uan )|(?<=\b[Cc]ik )|(?<=\b[Tt]uan )|(?<=\bMr )|(?<=\bMr\. )|(?<=\bMs )|(?<=\bMs\. )|"
+                         r"(?<=\bMrs )|(?<=\bMrs\. )|(?<=\bMiss )|(?<=\bMadam )|(?<=\bDr )|(?<=\bDr\. ))([A-Z][A-Z']{3,})(?![\w/@#&%+=_-])(?!\.\w)")
+_NAME_JOIN = re.compile(r'(?i)(?<![a-z])(?:bin|binti|anak|a/l|a/p|s/o|d/o)(?![a-z])')
+# five letters and more that can be said as a word: a name with nothing to announce it, or SOCSO
+_SAYABLE = re.compile(r"(?<![\w./@#&%+=:_-])(?=[A-Z]*[AEIOU][A-Z]*[AEIOU])(?![A-Z]*[B-DF-HJ-NP-TV-XZ]{4})[A-Z]{5,}(?![\w/@#&%+=_-])(?!\.\w)")
+# organisations and codes stay as written: over 10 of them capitals and "Asean" came out alike
+# (3 and 4 of 80 takes clearly off), and ASEAN itself was worse in small letters. 14 names: 11 of
+# 112 takes off in capitals, 5 in small letters (2026-12-28), most of the gap from THINESH.
+_SPELLED = frozenset('iccid asean socso maxis celcom petronas bernama perodua proton perkeso sirim maybank unifi mimos felda '
+                     'risda mardi unicef unesco nasa opec imei iban paypal shopee lazada tiktok ascii captcha'.split())
+_CODE_CUE = re.compile(r'(?i)(?<![a-z])(?:code|codes|kod|serial|siri|id|voucher|baucar|promo|ref|reference|rujukan|spell|eja|letters?|huruf|'
+                       r'otp|tac|pin|password|passcode|passphrase|kata laluan|(?:key|kunci)(?= (?:is|ialah|adalah|anda|saya)|:)|login|token|captcha)(?![a-z])')
+_NOT_NAME = frozenset('ic id otp tac sim sms pin app it ai tv usb lte epf socso kwsp lhdn asean myr rm url faq ceo hr'.split())
+
+
+def names_in_capitals(text):
+    """"Nama NAVIN A/L SURESH" -> "Nama Navin A/L Suresh". Run it before parent_words."""
+    if not text:
+        return text
+
+    def small(m):
+        sentence = re.split(r'[;!?\n]|(?<=[A-Za-z0-9]{3})\.\s', text[:m.start()])[-1]
+        cue = [x.end() for x in _NAME_CUE.finditer(sentence)]
+        if not _NAME_JOIN.search(m.group(0)) and (not cue or _CODE_CUE.search(sentence[cue[-1]:] + m.group(0))):
+            return m.group(0)
+
+        def word(w):
+            s = w.group(0)
+            if s.lower() in ('bin', 'binti', 'anak'):
+                return s.lower()
+            keep = len(s) < 2 or s.lower() in _NOT_NAME or s.lower() in _SPELLED or not re.search("[AEIOUY]", s) and s != 'NG'
+            return s if keep else s.capitalize()
+        return re.sub(r"(?<![A-Za-z/])[A-Z][A-Z']*(?![A-Za-z/])", word, m.group(0))
+    text = _NAME_RUN.sub(small, text)
+    return _NAME_ALONE.sub(lambda m: m.group(0) if m.group(1).lower() in _NOT_NAME | _SPELLED or not re.search('[AEIOUY]', m.group(1))
+                           else m.group(1).capitalize(), text)
+
+
+def sayable_capitals(text):
+    """"SURESH will meet you" -> "Suresh will meet you". Not after a word that announces a code."""
+    if not text:
+        return text
+
+    def small(m):
+        sentence = re.split(r'[;!?\n]|(?<=[A-Za-z0-9]{3})\.\s', text[:m.start()])[-1]
+        cue = [x.end() for x in _NAME_CUE.finditer(sentence)]        # "OTP anda ABEKU, nama pemilik SURESH"
+        code = m.group(0).lower() in _SPELLED or _CODE_CUE.search(sentence[cue[-1] if cue else 0:])
+        return m.group(0) if code else m.group(0).capitalize()
+    return _SAYABLE.sub(small, text)
+
+
+# Spellings this TTS LM says clearly in place of ones it garbles, each compared blind by a
+# listening model, Malay and English, 6 takes (2026-12-28): "five G Roam" 0 clear ("five G oh
+# Roam"), "five G, Roam" 6; "dot org" 0 ("or-jak"), "dot o r g" 6; "a m" 3 ("em-em"), "A M" 6;
+# "w w w" 2 (two or four Ws), "triple w" 6; "REF" in Malay 0 ("raf"), "R E F" 6.
+_VOICE_SPELLING = [
+    (re.compile(r'(?<![A-Za-z])((?:[Ff]ive|[Ll]ima) G) (?=Roam(?![a-z]))'), r'\1, '),
+    (re.compile(r'(?i)(?<![a-z])(dot|titik) org(?![a-z])'), r'\1 o r g'),
+    (re.compile(r'(?i)(?<![a-z])(?:w w w|(?:double[ -]?u ){2}double[ -]?u)(?![a-z])'), 'triple w'),
+    # "a m" with a gap or dots only: "Which one am I paying for" is not a time
+    (re.compile(r'(?<![A-Za-z])(' + '|'.join(
+        'one two three four five six seven eight nine ten eleven twelve twenty thirty forty fifty oh zero thirteen fourteen '
+        'fifteen sixteen seventeen eighteen nineteen'.split()) + r') a(?:\.? m|\.m)(?![A-Za-z])(?:\.(?= +[a-z]))?'), r'\1 A M'),
+    (re.compile(r'(?<![\w-])REF(?![\w-])'), 'R E F'),
+]
+
+
+def voice_spelling(normalized):
+    """The last step before the voice: text that is right but that the TTS LM says badly.
+    Malay and English only: nothing was compared in Chinese or Tamil."""
+    if _HAN_CHAR.search(normalized) or re.search('[஀-௿]', normalized):
+        return normalized
+    for pattern, spelling in _VOICE_SPELLING:
+        normalized = pattern.sub(spelling, normalized)
+    return normalized
 
 
 # "Subramaniam a/l Krishnan": the LLM wrote it out in some names (2026-12-28) and left the rest

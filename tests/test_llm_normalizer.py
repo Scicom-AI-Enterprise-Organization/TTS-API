@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capitals,
+from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capitals, date_words, names_in_capitals, sayable_capitals, voice_spelling,
     build_messages,
     parse_normalized,
     llm_normalize,
@@ -1018,6 +1018,111 @@ class TestPlainCapitals:
     ])
     def test_left_alone(self, text):
         assert plain_capitals(text) == text
+
+
+class TestDateWords:
+    @pytest.mark.parametrize('text, out', [
+        ('Is your slot on 03/04/2027 at 9 am?', 'Is your slot on the 3rd of April 2027 at 9 am?'),
+        ('Adakah slot anda pada 03/04/2027 jam 9 pagi?', 'Adakah slot anda pada 3 April 2027 jam 9 pagi?'),
+        ('Due 31-12-2026.', 'Due the 31st of December 2026.'),
+        ('The 03/04/2027 visit is booked.', 'The 3rd of April 2027 visit is booked.'),
+        ('Your order arrives on 03/04/2027.', 'Your order arrives on the 3rd of April 2027.'),
+        ('Pay the invoice 03/04/2027 latest.', 'Pay the invoice the 3rd of April 2027 latest.'),
+        ('We refunded RM0.05 on Monday', 'We refunded 5 sen on Monday'),
+        ('Kami pulangkan RM0.50 semalam', 'Kami pulangkan 50 sen semalam'),
+    ])
+    def test_spoken(self, text, out):
+        assert date_words(text) == out
+
+    @pytest.mark.parametrize('text', [
+        'Code 13/14/2027', 'On 31/02/2027', 'RM10.05', 'RM0.00', 'RM0.055', 'https://example.org/03/04/2027',
+        'https://example.org?03/04/2027',
+        'Ticket 03-04-2027 was closed.', 'My reference is 08/12/2026.', 'Nombor rujukan anda 08/12/2026', 'Ticket no. 03/04/2027',
+        'Nombor invois 03/04/2027', 'Order number 03/04/2027', 'https://example.org/?value=RM0.03', 'https://example.com/pay/RM0.05', 'SKU-RM0.05A', 'v1.03-04-2027',
+        '日期 03/04/2027', ''])
+    def test_left_alone(self, text):
+        assert date_words(text) == text
+
+
+class TestRuleOrder:
+    @pytest.mark.parametrize('text, out', [
+        ('Phone 019-2222 2222 RM0.50 per call.', 'Phone zero one nine, two two two two, two two two two 50 sen per call.'),
+        ('Please confirm 019-2222 2222 03/04/2027.', 'Please confirm zero one nine, two two two two, two two two two the 3rd of April 2027.'),
+        ('Your appointment is at 10:30 03/04/2027.', 'Your appointment is at 10:30 the 3rd of April 2027.'),
+        ('Contact 03/04/2027 019-2222 2222', 'Contact the 3rd of April 2027 zero one nine, two two two two, two two two two'),
+    ])
+    def test_phone_before_price_and_date(self, text, out):
+        assert date_words(phone_words(ic_words(text))) == out
+
+    @pytest.mark.parametrize('text', ['My phone number is 03 12-12-2027.', 'Sila hubungi 012 3-12-2027.'])
+    def test_a_phones_tail_is_not_a_date(self, text):
+        assert not any(w in date_words(phone_words(ic_words(text))) for w in ('December', 'Disember'))
+
+
+class TestNamesInCapitals:
+    @pytest.mark.parametrize('text, out', [
+        ('Your full name is NAVIN A/L SURESH.', 'Your full name is Navin A/L Suresh.'),
+        ('Nama encik AHMAD BIN ALI?', 'Nama encik Ahmad bin Ali?'),
+        ('Nama: NG WEI MING', 'Nama: Ng Wei Ming'),
+        ('Account name TNB SDN BHD', 'Account name TNB SDN BHD'),
+        ('Check the ASEAN SUMMIT page', 'Check the ASEAN SUMMIT page'),
+        ('Encik, OTP dan TAC', 'Encik, OTP dan TAC'),
+        ('Check A/P LEDGER', 'Check A/P LEDGER'),
+        ('Name: IMEI ICCID', 'Name: IMEI ICCID'),
+        ('Nama anda, kod ABADE XUQIA.', 'Nama anda, kod ABADE XUQIA.'),
+        ('Puan, OTP ABADE XUQIA.', 'Puan, OTP ABADE XUQIA.'),
+        ('Nama: OTP ABADE', 'Nama: OTP ABADE'),
+        ('Encik RAMESH datang semalam.', 'Encik Ramesh datang semalam.'),
+        ('Encik OTP123, SOCSO encik LHDN', 'Encik OTP123, SOCSO encik LHDN'),
+        ('', ''),
+    ])
+    def test_names_only(self, text, out):
+        assert names_in_capitals(text) == out
+
+
+class TestSayableCapitals:
+    @pytest.mark.parametrize('text, out', [
+        ('SURESH will meet the installer.', 'Suresh will meet the installer.'),
+        ('Hantar kepada RAMESH dan FARIDAH di lobi', 'Hantar kepada Ramesh dan Faridah di lobi'),
+        ('Your SOCSO and PTPTN and KWSP', 'Your SOCSO and PTPTN and KWSP'),
+        ('An ASEAN event', 'An ASEAN event'),
+        ('The code is ABADE now', 'The code is ABADE now'),
+        ('ICCID on the card', 'ICCID on the card'),
+        ('Your OTP is ABEKU.', 'Your OTP is ABEKU.'),
+        ('Your password is AEIOU.', 'Your password is AEIOU.'),
+        ('Enter TAC AEBEK now.', 'Enter TAC AEBEK now.'),
+        ('Your Wi-Fi key is UUEII.', 'Your Wi-Fi key is UUEII.'),
+        ('OTP anda ABEKU, nama pemilik SURESH.', 'OTP anda ABEKU, nama pemilik Suresh.'),
+        ('The OTP is ABEKU and the name is SURESH.', 'The OTP is ABEKU and the name is Suresh.'),
+        ('Sila serahkan kunci kepada SURESH.', 'Sila serahkan kunci kepada Suresh.'),
+        ('Open www.example.com/SURESH or SURESH@example.com', 'Open www.example.com/SURESH or SURESH@example.com'),
+        ('', ''),
+    ])
+    def test_names_only(self, text, out):
+        assert sayable_capitals(text) == out
+
+
+class TestVoiceSpelling:
+    @pytest.mark.parametrize('text, out', [
+        ('the UNI five G Roam pass', 'the UNI five G, Roam pass'),
+        ('pas lima G Roam ini', 'pas lima G, Roam ini'),
+        ('mail at example dot org.', 'mail at example dot o r g.'),
+        ('at nine zero five a m', 'at nine zero five A M'),
+        ('at nine a.m. today', 'at nine A M today'),
+        ('w w w dot example dot com', 'triple w dot example dot com'),
+        ('double u double u double u dot example', 'triple w dot example'),
+        ('Five G Roam is on.', 'Five G, Roam is on.'),
+        ('Masukkan REF dahulu', 'Masukkan R E F dahulu'),
+    ])
+    def test_spelled(self, text, out):
+        assert voice_spelling(text) == out
+
+    @pytest.mark.parametrize('text', ['an organ, dot organic', 'you are one a member', 'five G is fast', 'eleven p m', 'REFUND',
+                                      'A triple win for our customers.', 'Which one am I paying for?',
+                                      'At the canteen am I allowed to pay?', 'Use REF123 and REF_2.', 'triple warranty', 'double up double up',
+                                      '请浏览 w w w dot example dot org', ''])
+    def test_left_alone(self, text):
+        assert voice_spelling(text) == text
 
 
 class TestParentWords:
