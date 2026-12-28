@@ -26,7 +26,8 @@ from pydantic import BaseModel, Field, AliasChoices
 from huggingface_hub import hf_hub_download
 from app.normalizer import load as load_normalizer, to_cardinal
 from app.normalizer.chinese import normalize_chinese, is_chinese_dominant, CJK_RE, KANA_RE
-from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, parent_words, mail_words,
+from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, phone_words, plain_capitals,
+                                parent_words, mail_words,
                                 LLMNormalizerError, NormalizerMode, fallback_language)
 from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
@@ -573,7 +574,8 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                 s = _pre_normalize(data.input, spans)
                 prompt = (data.prompt or '').strip() or None
                 if prompt is None:        # an IC and a/l are read by rule; a caller's prompt may differ
-                    s = parent_words(ic_words(s, context, spans), spans)
+                    s = plain_capitals(phone_words(ic_words(s, context, spans), context, spans))
+                    s = parent_words(s, spans)
                 if LLM_NORMALIZER_SKIP_PLAIN and not needs_normalization(s):
                     # Plain words only: the LLM would hand this back unchanged, so give
                     # the caller what that reply would have become and save the ~0.55 s

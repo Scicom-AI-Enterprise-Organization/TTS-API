@@ -286,7 +286,17 @@ is untouched** and the VoxCPM2 API is a second entry point with the same routes 
   improve (0.3% -> 1.1%). Whole API, 24 IC lines x 3 takes, transcript with other digits: 14 of 72
   on production, 4 of 72 with this. A blind listening model preferred the paused reading in 23 of
   24 pairs. **Weak spot left:** 140414-14-4444 in Malay (3 of 3 takes wrong). `app/voxcpm_main.py`
-  has the same two calls.
+  has the same calls.
+  **Phones and capitals (`phone_words()`, `plain_capitals()`, 2026-12-28):** a phone number written
+  in groups (0xx, +60, 1300, 1800; a ticket or an account written that way too) is spelled by rule,
+  a comma at each group, and ordinary words in capitals go to small letters (a hand-picked list:
+  the bundled dictionaries hold KWSP and SPAN). Why: over 80 made-up phones with repeated digits
+  the LLM wrote a digit too many or too few in 5, the reply check let 378 of 378 broken phones
+  through, and the TTS LM garbles capitals ("PASSWORD", "ROUTER", "SETTINGS" 0 of 6 heard; 20
+  words 83/120 in capitals, 120/120 in small letters). Whole API, 60 phones x 3 takes heard with
+  other digits: 7 of 180 -> 0; 12 capital words 25 -> 45 of 48; first byte about 0.3 s earlier on
+  phone lines, which no longer need the LLM. The reply check now reads "double" and "triple",
+  looks at spaced groups, and rejects a digit added next to a right number.
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
   lakhs below 10⁷, `ta_attach()` glues case suffixes: 2024ல் → …நான்கில்), `lang.py` (script → zh/ta;
