@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from app.llm_normalizer import (ic_words, parent_words, 
+from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capitals,
     build_messages,
     parse_normalized,
     llm_normalize,
@@ -769,7 +769,7 @@ class TestRejectedReason:
     @pytest.mark.parametrize('text,reply', [
         ('750412105678. Did we get that right?',
          'seven five zero four one two one zero five six seven eight. Did we get that right?'),
-        ('Call 012-3456789 now.', 'Call zero one double two three four five six seven eight nine now.'),
+        ('Call 011-3456789 now.', 'Call zero double one three four five six seven eight nine now.'),
         ('Your IC is 750412-10-5678.', 'Your IC is seven five zero four one two, one zero, five six seven eight.'),
         ('Pay before 2026-07-25.', 'Pay before the twenty-fifth of July twenty twenty-six.'),
         ('About 1000000 people.', 'About one million people.'),
@@ -943,7 +943,14 @@ class TestLongNumberChanged:
         ('Account 8220-0112-8584', 'Account eight two two zero zero one one two eight five eight four', None),
         ('Account 8220-0112-8584', 'Account eight two two zero zero one one two two eight five eight four',
          'read-back digits changed'),
-        ('Call 1-300-88-12345', 'Call one double three zero zero eight eight one two three four five', None),
+        ('Call 1-300-88-12345', 'Call one three double zero double eight one two three four five', None),
+        ('Call 1-300-88-12345', 'Call one double three zero zero eight eight one two three four five', 'read-back digits changed'),
+        ('Double check 123456789', 'Double check one two three four five six seven eight eight nine', 'read-back digits changed'),
+        ('Call 0123-456 789 now', 'Call zero one two three four five six seven eight eight nine now', 'read-back digits changed'),
+        ('Call 0123-456 789 now', 'Call zero one two three four five six seven eight nine now', None),
+        ('Call 123456789 now', 'Call one two three four five six seven eight nine, nine now', 'read-back digits changed'),
+        ('Call 123456789 now', 'Call one, one two three four five six seven eight nine now', 'read-back digits changed'),
+        ('Call 123456789, 3 times', 'Call one two three four five six seven eight nine, three times', None),
         ('Call 012-345 6789', 'Call zero one two three four five six seven eight nine', None),
         ('Order 1-000000000', 'Order one dash zero zero zero zero zero zero zero zero zero', None),
         ('Call 123456789', 'Call one two three four five six seven eight nine nine', 'read-back digits changed'),
@@ -956,6 +963,61 @@ class TestLongNumberChanged:
     ])
     def test_reason(self, text, out, reason):
         assert rejected_reason(text, out) == reason
+
+
+class TestPhoneWords:
+    @pytest.mark.parametrize('text, out', [
+        ('Call 019-2222 2222.', 'Call zero one nine, two two two two, two two two two.'),
+        ('Sila telefon 011-3333 3338 selepas makan.',
+         'Sila telefon kosong satu satu, tiga tiga tiga tiga, tiga tiga tiga lapan selepas makan.'),
+        ('Call 012-3456789 now', 'Call zero one two, three four five, six seven eight nine now'),
+        ('Call 082-123 456.', 'Call zero eight two, one two three, four five six.'),
+        ('Call 03 8888 8008.', 'Call zero three, eight eight eight eight, eight zero zero eight.'),
+        ('Call +60 12-345 6789', 'Call plus six zero, one two, three four five, six seven eight nine'),
+        ('Sila hubungi +6012-345 6789 hari ini.',
+         'Sila hubungi tambah enam kosong, satu dua, tiga empat lima, enam tujuh lapan sembilan hari ini.'),
+        ('Tel:019-2222 2222', 'Tel:zero one nine, two two two two, two two two two'),
+        ('Call 1300-88-1234 now', 'Call one three zero zero, eight eight, one two three four now'),
+        ('Your phone number is 0192222222, ok?', 'Your phone number is zero one nine, two two two, two two two two, ok?'),
+    ])
+    def test_spelled_in_groups(self, text, out):
+        spans = []
+        assert phone_words(text, (), spans) == out
+        assert len(spans) == 1 and spans[0] in out
+
+    @pytest.mark.parametrize('text', [
+        'Nombor akaun 0192222222, betul?', 'Your number is 0192222222', 'Open from 0900-1700', 'Due 03-04-2027',
+        'Call 012-345 67890', 'Mail 012-3456789@example.org', 'See https://example.org/012-3456789',
+        'Serial AB012-3456789', 'Pay RM012-3456789', '电话 012-345 6789', 'IC 900101-01-1234', 'Ref 0123-4567-89', '',
+        'At 10:012-345 6789', 'https://example.org:012-345 6789/x',
+    ])
+    def test_left_alone(self, text):
+        assert phone_words(text) == text
+
+    def test_reply_must_keep_it(self):
+        spans = []
+        text = phone_words('Call 019-2222 2222.', (), spans)
+        assert rejected_reason(text, text, keep=spans) is None
+        assert rejected_reason(text, text.replace('nine, two', 'nine, two two'), keep=spans)
+
+
+class TestPlainCapitals:
+    @pytest.mark.parametrize('text, out', [
+        ('Reset your WIFI PASSWORD now.', 'Reset your wifi password now.'),
+        ('PLEASE RESTART THE ROUTER', 'Please restart the router'),
+        ('Your KWSP ACCOUNT', 'Your KWSP account'),
+        ('Tekan SAHKAN untuk TERUSKAN.', 'Tekan sahkan untuk teruskan.'),
+        ('BAYARAN ANDA GAGAL', 'Bayaran anda gagal'),
+    ])
+    def test_ordinary_words(self, text, out):
+        assert plain_capitals(text) == out
+
+    @pytest.mark.parametrize('text', [
+        'Your OTP, TAC and LHDN letter', 'Nama SURESH A/L KUMAR', 'Code SAVE-10', 'File HOME.txt', 'Order OPEN123',
+        'The SIM and the PIN', 'https://example.org/HELP', '5G Roam MAX', 'the WHO and the IT team', 'Password', '',
+    ])
+    def test_left_alone(self, text):
+        assert plain_capitals(text) == text
 
 
 class TestParentWords:

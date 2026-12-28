@@ -649,6 +649,114 @@ def ic_words(text, context=(), spans=None):
     return _IC_WRITTEN.sub(spoken, text)
 
 
+# A phone number written in groups is spelled out by rule too, with a pause between its groups:
+# 019-2222 2222 -> "zero one nine, two two two two, two two two two". Over 80 made-up numbers
+# with repeated digits (2026-12-28) the LLM wrote a digit too many or too few in 5, and in one
+# unbroken string the TTS LM loses count of the run (011-3333 3338: 5 of 6 takes).
+_PHONE_WRITTEN = re.compile(
+    r'(?<![\w./@+#=&%-])(?<![^a-zA-Z]:)(?<!\d )(?:'
+    r'(?P<cc>\+?60)[- ]?(?P<area>1\d|[3-79]|8\d)[- ]?(?P<rest>\d{3,4}[- ]?\d{3,4})'
+    r'|(?P<area0>01\d|0[3-79]|08\d)[- ]?(?P<rest0>\d{3,4}[- ]?\d{3,4})'
+    r'|(?P<toll>1[- ]?[38]00)[- ]?(?P<rest1>\d{2}[- ]?\d{4})'
+    r')(?![\w@/-])(?!\.\w)(?! \d{2})')
+_PHONE_LABEL = re.compile(
+    r'(?i)(?<![a-z])(?:phone|telephone|telefon|tel|mobile|hotline|call|contact|whatsapp|dial|hubungi|bimbit|talian)(?![a-z])')
+_NOT_PHONE_LABEL = re.compile(
+    r'(?i)(?<![a-z])(?:ticket|tiket|accounts?|akaun|acc|orders?|pesanan|reference|rujukan|ref|invoice|invois|inv|'
+    r'serial|siri|tracking|receipt|resit|bills?|bil|case|kes|policy|polisi|passport|pasport|parcel|amount|jumlah|'
+    r'rm|ic|nric|mykad|kad pengenalan)(?![a-z])')
+_PLUS = {'en': 'plus', 'ms': 'tambah'}
+
+
+def _phone_groups(area, rest):
+    """The groups a listener writes down: as written, else three or four and then four."""
+    digits = re.sub(r'\D', '', rest)
+    want = 6 if area[-2:-1] == '8' else 8 if area[-1:] == '3' and area in ('3', '03') else 7
+    if len(digits) != want and not (len(digits) == 8 and area.lstrip('0')[:1] == '1'):
+        return None
+    parts = re.split('[- ]', rest)
+    return parts if len(parts) > 1 else [digits[:-4], digits[-4:]] if len(digits) > 6 else [digits[:3], digits[3:]]
+
+
+def phone_words(text, context=(), spans=None):
+    """`text` with every Malaysian phone number (0xx, +60, 1300, 1800) written as it is spoken,
+    a comma at each group. Any other number written that way (a ticket, an account) is read the
+    same, which is right for it too. Without a dash or a space in it, only when the words before
+    it call it a phone number. `context` and `spans` as in ic_words; run that first."""
+    if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
+        return text
+    lang = sentence_language(text, context) or 'en'
+
+    def spoken(m):
+        g = m.groupdict()
+        if m.group(0).lstrip('+').isdigit():
+            before = re.split(r'[.;!?\n]\s|\d', text[:m.start()])[-1]
+            yes, no = ([x.end() for x in r.finditer(before)] for r in (_PHONE_LABEL, _NOT_PHONE_LABEL))
+            if not yes or max(yes) < max(no, default=-1):
+                return m.group(0)
+        if g['toll']:
+            rest = re.sub(r'\D', '', g['rest1'])
+            groups = [re.sub(r'\D', '', g['toll']), rest[:2], rest[2:]]
+        else:
+            area = g['area'] or g['area0']
+            groups = _phone_groups(area, g['rest'] or g['rest0'])
+            if not groups:
+                return m.group(0)
+            groups = [area] + groups
+        out = ', '.join(' '.join(_DIGITS[lang][int(d)] for d in part) for part in groups)
+        if g['cc']:
+            six_zero = ' '.join(_DIGITS[lang][int(d)] for d in '60')
+            out = (f'{_PLUS[lang]} ' if g['cc'][0] == '+' else '') + f'{six_zero}, {out}'
+        if spans is not None:
+            spans.append(out)
+        return out
+    return _PHONE_WRITTEN.sub(spoken, text)
+
+
+# The TTS LM reads an ordinary word in capitals badly: 20 English words, 6 takes each through the
+# whole API (2026-12-28), 83 of 120 heard right in capitals and 120 of 120 in small letters
+# ("PASSWORD", "ROUTER", "SETTINGS" 0 of 6). So the words a screen or a form prints in capitals
+# go to small letters. A list, not a dictionary: the bundled ones hold KWSP, LHDN and SPAN too.
+_CAPITAL_WORDS = frozenset('''
+    account accept activate active address after agent alert amount apply back balance bank bill billing block blocked
+    broadband call cancel cancelled card change check click close complete confirm confirmed connect connected connection contact continue
+    credit current customer data date debit delete delivery details device disconnect done download due email enter
+    error exit expired failed final free help home hotline immediately important info internet invalid invoice last
+    late link locked login logout mandatory menu message mobile modem monthly name network next notice number offline
+    online only open order overdue package paid password payment pending phone plan please postpaid power prepaid
+    press print problem promo reboot receipt refund register reload reminder remove renew report request required
+    reset restart resume return router save scan search secure security select send service settings setup sign start
+    status stop submit success successful support suspend suspended switch terminate ticket today tomorrow total
+    transfer update upgrade urgent username valid verify version void voucher wait warning wifi wireless your
+    akaun aktif alamat amaran baharu baki batal bayar bayaran berjaya buka daftar gagal harga jumlah kembali lulus
+    mesej nama nombor notis pembayaran penting percuma perhatian peringatan sahkan segera semak sekarang sila simpan
+    tamat tarikh tekan terima teruskan tidak tunggakan tutup wajib
+'''.split())
+_CAPITAL_SMALL = frozenset('the and you for not are our all new now off out any was has to of in on is a at be or '
+                           'dan di ke ini itu yang dari anda untuk'.split())
+_CAPITALS = re.compile(r"(?<![\w./@#&%+=:_-])[A-Z]+(?:[ ]+[A-Z]+)*(?![\w/@#&%+=_-])(?!\.\w)")
+
+
+def plain_capitals(text):
+    """Ordinary words written in capitals, in small letters: "Reset your PASSWORD" -> "Reset your
+    password". Acronyms, names and codes stay. "THE", "TO" and the like only between two such words."""
+    if not text:
+        return text
+
+    def small(m):
+        words = m.group(0).split(' ')
+        known = [w.lower() in _CAPITAL_WORDS for w in words]
+        if not any(known):
+            return m.group(0)
+        first, last = known.index(True), len(known) - 1 - known[::-1].index(True)
+        for i, w in enumerate(words):
+            if known[i] or (first < i < last and w.lower() in _CAPITAL_SMALL):
+                words[i] = w.lower()
+        return ' '.join(words)
+    out = _CAPITALS.sub(small, text)
+    return out[:1].upper() + out[1:] if text[:1].isupper() else out
+
+
 # "Subramaniam a/l Krishnan": the LLM wrote it out in some names (2026-12-28) and left the rest
 # to the TTS LM, which said "a slash l". Written small between two capitalized words it is a
 # name; in capitals it may be accounts payable, annual leave or a delivery order, so it needs a
@@ -698,30 +806,51 @@ def _digit_parts(chain):
     return [p for p in parts if p]
 
 
+_LONG_GROUPS = re.compile(r'(?<![\d,.])\+?(?:0|60)\d*(?:[ -]\d{2,})+(?![\d,.]\d)')      # a phone the rule did not know
+
+
+def _undouble(text):
+    """"double eight" -> "eight eight", "triple five" -> "five five five"."""
+    return re.sub(r'(?i)(?<![a-z])(double|triple)\s+({})(?![a-z])'.format('|'.join(_DIGIT_VALUE)),
+                  lambda m: ' '.join([m.group(2)] * (2 if m.group(1).lower() == 'double' else 3)), text)
+
+
 def _long_number_changed(text, normalized):
     """A number of nine digits or more that is read digit by digit (written in digits, or
-    already in words) is not in the reply with exactly those digits, or not in the text's order.
-    "double" and "triple" cannot be lined up, so such a reply is not judged here."""
-    if re.search(r'(?i)(?<![a-z])(?:double|triple)(?![a-z])', normalized) or _HAN_CHAR.search(normalized):
+    already in words) is not in the reply with exactly those digits, or not in the text's order,
+    or the reply has a digit next to it that the text does not have there."""
+    if _HAN_CHAR.search(normalized):
         return False
-    need = []
-    for m in _READ_BACK.finditer(text):
-        run = re.sub(r'\D', '', m.group(0))
-        if len(run) >= 9 and (run != m.group(0) or not run.endswith('000')):      # a round amount is no read-back
-            need.append((m.start(), run))
+    text, normalized = _undouble(text), _undouble(normalized)
+    need = {}
+    for r in (_READ_BACK, _LONG_GROUPS):
+        for m in r.finditer(text):
+            run = re.sub(r'\D', '', m.group(0))
+            if len(run) >= 9 and (run != m.group(0) or not run.endswith('000')):      # a round amount is no read-back
+                if len(run) > len(need.get(m.start(), (0, ''))[1]):
+                    need[m.start()] = (m.end(), run)
     for m in _DIGIT_CHAIN.finditer(text):
         run = ''.join(_digit_parts(m.group(0)))
         if len(run) >= 9:
-            need.append((m.start(), run))
+            need[m.start()] = (m.end(), run)
     chains = [_digit_parts(m.group(0)) for m in _DIGIT_CHAIN.finditer(normalized)]
-    at = (0, 0)                                      # chain, part: each number after the one before it
-    for _, run in sorted(need):
-        found = next(((c, j) for c in range(at[0], len(chains))
+    number_after = re.compile(r'[\s,;:&#-]*(?:\d|%s)' % _NUMBER_WORD.pattern.replace('(?i)', ''), re.IGNORECASE)
+    number_before = re.compile(r'(?:\d|(?<![a-z])[a-z]+)[\s,;:&#-]*$', re.IGNORECASE)
+    at, last_end = (0, 0), 0                         # chain, part: each number after the one before it
+    for start, (end, run) in sorted(need.items()):
+        if start < last_end:                         # inside a longer one
+            continue
+        found = next(((c, i, j) for c in range(at[0], len(chains))
                       for i in range(at[1] if c == at[0] else 0, len(chains[c]))
                       for j in range(i + 1, len(chains[c]) + 1) if ''.join(chains[c][i:j]) == run), None)
         if not found:
             return True
-        at = found
+        c, i, j = found
+        before = number_before.search(text[:start])
+        before = before and (before.group(0)[0].isdigit() or _NUMBER_WORD.match(before.group(0)))
+        if (j < len(chains[c]) and not number_after.match(text, end)) or (i > (at[1] if c == at[0] else 0) and not before):
+            return True
+        at, last_end = (c, j), end
     return False
 
 
