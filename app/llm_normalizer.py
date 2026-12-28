@@ -806,6 +806,7 @@ _SPELLED = frozenset('iccid asean socso maxis celcom petronas bernama perodua pr
                      'risda mardi unicef unesco nasa opec imei iban paypal shopee lazada tiktok ascii captcha'.split())
 _CODE_CUE = re.compile(r'(?i)(?<![a-z])(?:code|codes|kod|serial|siri|id|voucher|baucar|promo|ref|reference|rujukan|spell|eja|letters?|huruf|'
                        r'otp|tac|pin|password|passcode|passphrase|kata laluan|(?:key|kunci)(?= (?:is|ialah|adalah|anda|saya)|:)|login|token|captcha)(?![a-z])')
+_NEW_NAME_FIELD = re.compile(r'(?i)(?:, *|(?<![a-z])(?:and|dan) )(?:the |your |my )?(?:nama|name)(?! pengguna)(?![a-z])')
 _NOT_NAME = frozenset('ic id otp tac sim sms pin app it ai tv usb lte epf socso kwsp lhdn asean myr rm url faq ceo hr'.split())
 
 
@@ -839,7 +840,7 @@ def sayable_capitals(text):
 
     def small(m):
         sentence = re.split(r'[;!?\n]|(?<=[A-Za-z0-9]{3})\.\s', text[:m.start()])[-1]
-        cue = [x.end() for x in _NAME_CUE.finditer(sentence)]        # "OTP anda ABEKU, nama pemilik SURESH"
+        cue = [x.end() for x in _NEW_NAME_FIELD.finditer(sentence)]        # "OTP anda ABEKU, nama pemilik SURESH"
         code = m.group(0).lower() in _SPELLED or _CODE_CUE.search(sentence[cue[-1] if cue else 0:])
         return m.group(0) if code else m.group(0).capitalize()
     return _SAYABLE.sub(small, text)
