@@ -898,6 +898,7 @@ class TestIcWords:
         '身份证号码 870610-08-3784',
         'Serial AB900101-01-1234Z',
         'See https://example.org/900101-01-1234',
+        'See https://example.org/IC900101011234',
         'IC 900101-01-1234@example.org',
         'IC 990231-14-1111',                          # 31 February
         'No IC needed. Pay RM900101011234.',
@@ -916,6 +917,9 @@ class TestIcWords:
 
     def test_glued_label(self):
         assert ic_words('IC900101011234') == 'IC nine zero zero one zero one, zero one, one two three four'
+
+    def test_dotted_label(self):
+        assert ic_words('I.C. 900101011234') == 'I.C. nine zero zero one zero one, zero one, one two three four'
 
     def test_leap_day(self):
         assert ic_words('IC 000229-14-5556').startswith('IC zero zero zero two two nine, one four')
@@ -960,6 +964,11 @@ class TestParentWords:
         ('The name is Ali A/L K. Raj', 'The name is Ali anak lelaki K. Raj'),
         ('Check A/P Balance', 'Check A/P Balance'),
         ('Paid A/P Invoice', 'Paid A/P Invoice'),
+        ('Check a/p Balance', 'Check a/p Balance'),
+        ('My name is Kim. Check A/P Balance', 'My name is Kim. Check A/P Balance'),
+        ('My name is Kim. Send Monthly A/P Files', 'My name is Kim. Send Monthly A/P Files'),
+        ('Mr. Ali A/L K. Raj', 'Mr. Ali anak lelaki K. Raj'),
+        ('Name: S. Ravi A/L K. Raj', 'Name: S. Ravi anak lelaki K. Raj'),
         ('Please Review A/P Report', 'Please Review A/P Report'),
         ('Sila Semak D/O Esok', 'Sila Semak D/O Esok'),
         ('Terima kasih, Subramaniam a/l Krishnan.', 'Terima kasih, Subramaniam anak lelaki Krishnan.'),

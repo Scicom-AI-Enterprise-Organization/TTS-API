@@ -600,7 +600,7 @@ def mail_words(normalized):
 # ones, and its one string of twelve digits makes the TTS LM lose count where equal digits meet
 # across a dash (770110-14-1111: 11 of 12 takes).
 _IC_WRITTEN = re.compile(
-    r'(?i)(?:(?<![a-z])(ic|nric|mykad)|(?<![\w./@+#=&%-]))'
+    r'(?i)(?<![\w./@+#=&%-])(ic|nric|mykad)?'
     r'(\d{6})([- ]?)(\d{2})\3(\d{4})(?![\w@/-])(?!\.\w)')
 _IC_LABEL = re.compile(
     r'(?i)(?<![a-z])(?:ic|i\.c\.|nric|mykad|(kad pengenalan)|identity card|identification card)(?![a-z])')
@@ -615,7 +615,7 @@ _DIGITS = {'en': 'zero one two three four five six seven eight nine'.split(),
 def _ic_label_before(text, end):
     """What the words before `end` in the same clause call the number there: 'ic', 'other', or
     None. The nearest label counts; a digit in between belongs to another number."""
-    before = re.split(r'[.;!?\n]\s|\d', text[:end])[-1]
+    before = re.split(r'[.;!?\n]\s|\d', re.sub(r'(?i)(?<![a-z])i\.c\.', 'IC', text[:end]))[-1]
     ic, other = ([m.end() for m in r.finditer(before)] for r in (_IC_LABEL, _OTHER_LABEL))
     if not ic and not other:
         return None
@@ -658,6 +658,11 @@ _PARENT_WORDS = {'a/l': 'anak lelaki', 'a/p': 'anak perempuan', 's/o': 'son of',
 _NAME_CUE = re.compile(
     r'(?i)(?<![a-z])(?:names?|nama|encik|en|puan|pn|cik|tuan|mr|mrs|ms|miss|madam|dr|holder|pemegang)(?![a-z])')
 
+_LEDGER_BEFORE = re.compile(r'(?i)(?<![a-z])(?:check|paid|pay|review|open|view|total|your|our|the|semak|bayar|buka|jumlah)$')
+_LEDGER_AFTER = re.compile(
+    r'(?i)(?:balance|invoice|report|ag(?:e)?ing|ledger|account|payment|department|dept|team|clerk|voucher|statement|'
+    r'number|note|baki|invois|laporan|akaun|bayaran|jabatan)s?(?![a-z])')
+
 
 def parent_words(text, spans=None):
     """"Kavitha a/p Rajendran" -> "Kavitha anak perempuan Rajendran". `spans` as in ic_words."""
@@ -668,7 +673,11 @@ def parent_words(text, spans=None):
         before = text[:m.start()]
         if not re.search(r"(?:^|[^A-Za-z.'])[A-Z][A-Za-z.']*$", before):
             return m.group(0)
-        if m.group(1) != m.group(1).lower() and not _NAME_CUE.search(re.split(r'[;!?\n]', before)[-1]):
+        if _LEDGER_BEFORE.search(before) or _LEDGER_AFTER.match(text, m.end()):
+            return m.group(0)
+        # the sentence so far: a full stop after an initial or "Mr" does not end it
+        sentence = re.split(r'[;!?\n]|(?<=[A-Za-z0-9]{3})(?<!Mrs)\.\s', before)[-1]
+        if m.group(1) != m.group(1).lower() and not _NAME_CUE.search(sentence):
             return m.group(0)
         out = _PARENT_WORDS[m.group(1).lower()]
         if spans is not None:
