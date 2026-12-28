@@ -270,6 +270,23 @@ is untouched** and the VoxCPM2 API is a second entry point with the same routes 
   instance, prod LM, interleave on, phonemes): Malay call 6/6 "dua puluh satu ... enam kosong
   kosong kosong kosong", English call 6/6 "twenty one ... six zero zero zero zero" (the LLM
   answers in Malay there, the check rejects it, the fallback reads English).
+  **ICs and parent names (`ic_words()`, `parent_words()`, 2026-12-28):** code spells an IC before
+  the LLM sees it, in its three parts with a comma at each dash ("seven seven zero one one zero,
+  one four, one one one one"), and the reply must hand it back. Why: over 384 made-up ICs the
+  production LLM wrote wrong digits in 7 and the word "dash" in 40 of 96 dashed English ones, and
+  its one string of twelve digits makes the TTS LM lose count where equal digits meet across a
+  dash. 6-2-4 with dashes or spaces counts unless the nearest label calls it a ticket, an account
+  and so on; twelve digits together only when the label says IC; the date must exist; URLs, emails
+  and serials are left alone, and so is Chinese and Tamil text. `a/l`, `a/p`, `s/o`, `d/o` between
+  two capitalized words become "anak lelaki" and so on; in capitals only after a word that
+  announces a name (A/P is also a ledger). Neither runs with a caller `prompt`.
+  `_long_number_changed()` rejects a reply ("read-back digits changed") in which a number of nine
+  digits or more lost, gained or swapped digits, or two numbers changed places. Measured: 372 ICs
+  x 6 takes on the production LM, wrong digit count 4.3% -> 1.0%; ICs without a long run did not
+  improve (0.3% -> 1.1%). Whole API, 24 IC lines x 3 takes, transcript with other digits: 14 of 72
+  on production, 4 of 72 with this. A blind listening model preferred the paused reading in 23 of
+  24 pairs. **Weak spot left:** 140414-14-4444 in Malay (3 of 3 takes wrong). `app/voxcpm_main.py`
+  has the same two calls.
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
   lakhs below 10⁷, `ta_attach()` glues case suffixes: 2024ல் → …நான்கில்), `lang.py` (script → zh/ta;

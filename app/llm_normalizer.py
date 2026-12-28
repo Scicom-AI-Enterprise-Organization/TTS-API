@@ -9,6 +9,7 @@ unit tests run anywhere; only aiohttp + app.env + app.prompt are allowed here.
 """
 
 import asyncio
+import calendar
 import json
 import os
 import re
@@ -592,6 +593,129 @@ def mail_words(normalized):
     return _MAIL_DOMAIN.sub(domain, normalized)
 
 
+# A Malaysian IC is spelled out here, before the LLM sees the text, in its three parts with a
+# pause at each dash: 770110-14-1111 -> "seven seven zero one one zero, one four, one one one
+# one". The LLM is not asked: over 384 synthetic ICs on production (2026-12-28) it wrote a wrong
+# digit in 7 (560523-01-5556 gained a "kosong satu") and the word "dash" in 40 of 192 English
+# ones, and its one string of twelve digits makes the TTS LM lose count where equal digits meet
+# across a dash (770110-14-1111: 11 of 12 takes).
+_IC_WRITTEN = re.compile(
+    r'(?i)(?:(?<![a-z])(ic|nric|mykad)|(?<![\w./@+#=&%-]))'
+    r'(\d{6})([- ]?)(\d{2})\3(\d{4})(?![\w@/-])(?!\.\w)')
+_IC_LABEL = re.compile(
+    r'(?i)(?<![a-z])(?:ic|i\.c\.|nric|mykad|(kad pengenalan)|identity card|identification card)(?![a-z])')
+_OTHER_LABEL = re.compile(
+    r'(?i)(?<![a-z])(?:ticket|tiket|accounts?|akaun|acc|orders?|pesanan|reference|rujukan|ref|invoice|invois|inv|'
+    r'serial|siri|phone|telefon|tel|mobile|hotline|tracking|receipt|resit|bills?|bil|case|kes|policy|polisi|'
+    r'passport|pasport|parcel|amount|jumlah|rm)(?![a-z])')
+_DIGITS = {'en': 'zero one two three four five six seven eight nine'.split(),
+           'ms': 'kosong satu dua tiga empat lima enam tujuh lapan sembilan'.split()}
+
+
+def _ic_label_before(text, end):
+    """What the words before `end` in the same clause call the number there: 'ic', 'other', or
+    None. The nearest label counts; a digit in between belongs to another number."""
+    before = re.split(r'[.;!?\n]\s|\d', text[:end])[-1]
+    ic, other = ([m.end() for m in r.finditer(before)] for r in (_IC_LABEL, _OTHER_LABEL))
+    if not ic and not other:
+        return None
+    return 'ic' if max(ic, default=-1) > max(other, default=-1) else 'other'
+
+
+def ic_words(text, context=(), spans=None):
+    """`text` with every IC written as it is spoken. Dashed or spaced 6-2-4 unless the words
+    before it call it something else (a ticket, an account); twelve digits together only when
+    they call it an IC. The first six must be a real date, and nothing glued to a letter, a
+    URL or an email address is touched. Malay or English as sentence_language() has it, else
+    by a "kad pengenalan", else English. `spans` gets each reading (rejected_reason's `keep`).
+    Chinese and Tamil text is left to the LLM."""
+    if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
+        return text
+    cue = _IC_LABEL.search(text)
+    lang = sentence_language(text, context) or ('ms' if cue and cue.group(1) else 'en')
+
+    def spoken(m):
+        glued, date, sep, state, last = m.groups()
+        year, month, day = (int(date[i:i + 2]) for i in (0, 2, 4))
+        if not 1 <= month <= 12 or not 1 <= day <= calendar.monthrange(2000 + year, month)[1]:
+            return m.group(0)
+        label = 'ic' if glued else _ic_label_before(text, m.start())
+        if label == 'other' or (not sep and label != 'ic'):
+            return m.group(0)
+        out = ', '.join(' '.join(_DIGITS[lang][int(d)] for d in part) for part in (date, state, last))
+        if spans is not None:
+            spans.append(out)
+        return f'{glued} {out}' if glued else out
+    return _IC_WRITTEN.sub(spoken, text)
+
+
+# "Subramaniam a/l Krishnan": the LLM wrote it out in some names (2026-12-28) and left the rest
+# to the TTS LM, which said "a slash l". Written small between two capitalized words it is a
+# name; in capitals it may be accounts payable, annual leave or a delivery order, so it needs a
+# word that says a name is coming. The rest is left to the LLM.
+_PARENT = re.compile(r"(?<=[A-Za-z.'])\s+([aA]/[lLpP]|[sSdD]/[oO])\.?\s+(?=[A-Z])")
+_PARENT_WORDS = {'a/l': 'anak lelaki', 'a/p': 'anak perempuan', 's/o': 'son of', 'd/o': 'daughter of'}
+_NAME_CUE = re.compile(
+    r'(?i)(?<![a-z])(?:names?|nama|encik|en|puan|pn|cik|tuan|mr|mrs|ms|miss|madam|dr|holder|pemegang)(?![a-z])')
+
+
+def parent_words(text, spans=None):
+    """"Kavitha a/p Rajendran" -> "Kavitha anak perempuan Rajendran". `spans` as in ic_words."""
+    if not text:
+        return text
+
+    def spoken(m):
+        before = text[:m.start()]
+        if not re.search(r"(?:^|[^A-Za-z.'])[A-Z][A-Za-z.']*$", before):
+            return m.group(0)
+        if m.group(1) != m.group(1).lower() and not _NAME_CUE.search(re.split(r'[;!?\n]', before)[-1]):
+            return m.group(0)
+        out = _PARENT_WORDS[m.group(1).lower()]
+        if spans is not None:
+            spans.append(out)
+        return f' {out} '
+    return _PARENT.sub(spoken, text)
+
+
+_DIGIT_VALUE = {w: str(i) for words in _DIGITS.values() for i, w in enumerate(words)} | {'oh': '0', 'sifar': '0'}
+_DIGIT_CHAIN = re.compile(
+    r'(?i)(?<![a-z])(?:{0})(?:[\s,-]+(?:(?:dash|hyphen|slash|sengkang|strip|palang|(?:tanda )?sempang)[\s,-]+)?(?:{0}))*(?![a-z])'.format(
+        '|'.join(_DIGIT_VALUE)))
+
+
+def _digit_parts(chain):
+    """A chain of digit words as its comma-separated parts, in digits: ["770110", "14", "1111"]."""
+    parts = (''.join(_DIGIT_VALUE.get(w, '') for w in re.findall('[a-z]+', p.lower())) for p in chain.split(','))
+    return [p for p in parts if p]
+
+
+def _long_number_changed(text, normalized):
+    """A number of nine digits or more that is read digit by digit (written in digits, or
+    already in words) is not in the reply with exactly those digits, or not in the text's order.
+    "double" and "triple" cannot be lined up, so such a reply is not judged here."""
+    if re.search(r'(?i)(?<![a-z])(?:double|triple)(?![a-z])', normalized) or _HAN_CHAR.search(normalized):
+        return False
+    need = []
+    for m in _READ_BACK.finditer(text):
+        run = re.sub(r'\D', '', m.group(0))
+        if len(run) >= 9 and (run != m.group(0) or not run.endswith('000')):      # a round amount is no read-back
+            need.append((m.start(), run))
+    for m in _DIGIT_CHAIN.finditer(text):
+        run = ''.join(_digit_parts(m.group(0)))
+        if len(run) >= 9:
+            need.append((m.start(), run))
+    chains = [_digit_parts(m.group(0)) for m in _DIGIT_CHAIN.finditer(normalized)]
+    at = (0, 0)                                      # chain, part: each number after the one before it
+    for _, run in sorted(need):
+        found = next(((c, j) for c in range(at[0], len(chains))
+                      for i in range(at[1] if c == at[0] else 0, len(chains[c]))
+                      for j in range(i + 1, len(chains[c]) + 1) if ''.join(chains[c][i:j]) == run), None)
+        if not found:
+            return True
+        at = found
+    return False
+
+
 def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_lang=None, postcodes=(), units=()):
     """Why the LLM's `normalized` reply to `text` must not be spoken, or None if it may.
 
@@ -619,12 +743,17 @@ def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_la
         for spoken in postcodes:
             if not _clock_kept(normalized, spoken):
                 return 'postcode changed'
-    if not re.search(r'\d', text) or re.search('[஀-௿]', text):
+    if re.search('[஀-௿]', text):
         return None
+    changed = not prompt and _long_number_changed(text, normalized)
+    if not re.search(r'\d', text):               # an IC is already in words here
+        return 'read-back digits changed' if changed else None
     if not re.search(r'\d', normalized) and not _NUMBER_WORD.search(normalized):
         return 'number dropped'
     if _spoken_digits(normalized) + len(re.findall(r'\d', normalized)) < _read_back_digits(text):
         return 'read-back digits dropped'
+    if changed:
+        return 'read-back digits changed'
     if prompt:
         return None
     if re.search(r'\d', normalized):
