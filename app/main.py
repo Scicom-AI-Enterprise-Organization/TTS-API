@@ -23,8 +23,8 @@ from pydantic import BaseModel, Field, AliasChoices
 from huggingface_hub import hf_hub_download
 from app.normalizer import load as load_normalizer, to_cardinal
 from app.normalizer.chinese import normalize_chinese, is_chinese_dominant, CJK_RE, KANA_RE
-from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, mail_words, LLMNormalizerError,
-                                NormalizerMode, fallback_language)
+from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, parent_words, mail_words,
+                                LLMNormalizerError, NormalizerMode, fallback_language)
 from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
 from app import metrics
@@ -1906,6 +1906,9 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
             else:
                 spans = []        # product names spelled out here; the LLM must keep them
                 s = _pre_normalize(data.input, spans)
+                prompt = (data.prompt or '').strip() or None
+                if prompt is None:        # an IC and a/l are read by rule; a caller's prompt may differ
+                    s = parent_words(ic_words(s, context, spans), spans)
                 if LLM_NORMALIZER_SKIP_PLAIN and not needs_normalization(s):
                     # Plain words only: the LLM would hand this back unchanged, so give
                     # the caller what that reply would have become and save the ~0.55 s
@@ -1915,7 +1918,6 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     tracing.set_attributes(sp, {'normalizer.llm_skipped': True,
                                                 'normalizer.chars_out': len(s)})
                     return s
-                prompt = (data.prompt or '').strip() or None
                 if LLM_NORMALIZER_RULE_FIRST and prompt is None:
                     # with a prompt the LLM decides: the rules would ignore what it says
                     r = spoken_normalize(s)
