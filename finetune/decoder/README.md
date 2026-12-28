@@ -118,7 +118,7 @@ On 31 held-out clips with real codes the chosen decoder drops no word (released:
 shortfalls a minute (released 28.6 / 59.3). It is 3.1 hours of one voice: the other voices and Mandarin were checked
 by speech recognition only.
 
-## Guard the band, repair the dips (2026-12-28; no listening verdict yet)
+## Guard the band, repair the dips (2026-12-28; no verdict from our listener)
 
 Every fine-tune above lost to the released decoder at 4 to 8 kHz. This recipe drops the GAN and the STFT, texture and
 harmonics losses, and changes as little as it can. The idea came from Codex, which was asked for new losses after a
@@ -147,6 +147,8 @@ python -m finetune.decoder.train --data /data/dec --out /runs/guard --mix studio
 - **Where the guard stops, the change goes.** From 4 kHz it moved to 1 to 4 kHz. From 1 kHz, the level above 5 kHz in
   voiced frames rose 1.2 to 1.7 dB, and the guard ends at 10 kHz.
 - One held-out clip of 31 still has a dropout, as with the released decoder.
+- A blind listening model (Codex) heard 10 long lines and found the guard-from-1-kHz decoder tied with the released one in 12 of 13
+  comparisons. So the change is small to the ear. It is not in use.
 
 ## Training the encoder too (`train.py --encoder`)
 
