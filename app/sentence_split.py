@@ -13,7 +13,19 @@ from app.length_guard import token_budget
 # names, email addresses and query strings therefore stay inside their token.
 _END = re.compile(r"""([.?!。？！]+)["'”’»）)\]」』】]*""")
 _LINK = re.compile(r"(?:https?://|www\.)\S+|(?<!\S)\S+@\S+", re.I)
-_TITLE = re.compile(r"\b(?:mr|mrs|ms|dr|no|en|pn|[a-z])\.$", re.I)
+_TITLES = frozenset("""
+    mr mrs ms dr prof assoc asst rev hon capt col lt gen maj sgt cmdr brig insp supt
+    en pn cik tn tuan encik puan ir ts ar sr hj hjh ust ustz yb ybhg datuk dato drs no
+""".split())
+
+
+def _after_title(text, dot):
+    # Read only the word immediately preceding this period, regardless of its length.
+    start = dot
+    while start and text[start - 1].isalpha():
+        start -= 1
+    word = text[start:dot].casefold()
+    return word in _TITLES or (len(word) == 1 and word.isascii())
 
 
 def split_sentences(text: str, min_chars: int, piece_chars: int) -> list[str]:
@@ -35,7 +47,7 @@ def split_sentences(text: str, min_chars: int, piece_chars: int) -> list[str]:
                 link = next(links, None)
             if link and link.start() < end:
                 continue
-        if match[1] == "." and _TITLE.search(text, max(0, end - 6), match.end(1)):
+        if match[1] == "." and _after_title(text, match.start()):
             continue
         if end - start < piece_chars:
             continue

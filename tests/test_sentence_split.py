@@ -367,3 +367,10 @@ def test_split_and_repeat_are_independent_opt_ins(monkeypatch):
     monkeypatch.setenv("REPEAT_GUARD", "true")
     repeat_only = runpy.run_path(env.__file__)
     assert repeat_only["REPEAT_GUARD"] and not repeat_only["SENTENCE_SPLIT"]
+
+
+@pytest.mark.parametrize("title", ["Prof.", "Capt.", "Ir.", "Ts.", "Assoc.", "PROF."])
+def test_professional_titles_at_default_boundary(title):
+    first = f"The name on the letter that arrived this morning is {title} Lim."
+    second = "We will visit the house tomorrow morning."
+    assert split_sentences(first + " " + second, 60, 40) == [first, second]
