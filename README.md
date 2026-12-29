@@ -134,7 +134,7 @@ Copy [.env_example](.env_example) to `.env` and adjust as needed. See [app/env.p
 | `CROSSFADE_SEARCH_MS` | `0` | Experimental. Match polarity and move the crossfade forward by up to this many ms to reduce cancellation (0–100). Zero keeps the fixed join. |
 | `STREAM_NORMALIZE` | `false` | Off since 2026-12-23: the API serves the codec's output as decoded. `true` loudness-normalizes streamed audio toward `TARGET_RMS_DB` (running per-utterance estimate, tanh limiter above 0.85) |
 | `TARGET_RMS_DB` | `-16.0` | Target active-speech RMS (dBFS) when `STREAM_NORMALIZE` is on |
-| `MAX_GAIN_DB` / `GAIN_SLEW_DB` | `12` / `1` | Gain clamp and max gain change per chunk |
+| `MAX_GAIN_DB` / `GAIN_SLEW_DB` | `12` / `1` | Gain clamp and maximum gain change per chunk. Changes follow the waveform crossfade. |
 | `DYNAMIC_BATCHING` | `true` | Batch concurrent decode calls (free at concurrency 1) |
 | `MICROSLEEP` | `1e-4` | Batch collection interval (seconds) |
 | `MAX_BATCH_SIZE` | `16` | Max requests per batch |
@@ -990,9 +990,11 @@ The rig also quantified utterance-to-utterance loudness variance. The LM's sampl
 carry loudness, so identical text at temperature 0.6–0.7 spans **3–10 dB** active-RMS, different
 voices sit ~5 dB apart in natural level, and roughly half of hot utterances clip at full scale.
 `STREAM_NORMALIZE=true` (per-request `stream_normalize`) collapses the spread to **< 2 dB**
-with no added latency. It applies one static gain per utterance, locked after the first ~1 s of voiced
-audio so it cannot drift mid-utterance, caps the boost by running-peak headroom, and uses a tanh
-soft-knee limiter instead of a hard clip. It holds through the whole transport: per-utterance sd stayed
+with no added latency. The first packet takes its estimated gain immediately. Subsequent gain changes
+follow the raised cosine across the actual join (12 ms by default), including when the join moves
+forward. Gain locks once a packet brings the estimate past one second of active samples by default.
+The running peak limits the target gain. The tanh limiter still handles peaks during gain changes
+and after lock. Across the whole transport, per-utterance sd stayed
 **0.92–1.26 dB** at every concurrency measured.
 
 **It is off by default since 2026-12-23.** The API serves the codec's output as decoded: no loudness

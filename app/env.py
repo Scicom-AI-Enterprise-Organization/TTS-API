@@ -110,8 +110,8 @@ CROSSFADE_SEARCH_MS = min(100.0, max(0.0, float(os.environ.get('CROSSFADE_SEARCH
 # Streaming loudness normalization (off by default): the LM's sampled speech tokens carry
 # loudness, so utterance level varies run-to-run. With it on, the crossfade stitcher keeps a
 # running active-RMS estimate over the utterance's emitted audio and applies a gain toward
-# TARGET_RMS_DB, slewed by <=GAIN_SLEW_DB per chunk (first chunk jumps straight to the
-# estimate) and clamped to +/-MAX_GAIN_DB, then rounds peaks above 0.85 with a tanh soft knee.
+# TARGET_RMS_DB, slewed by <=GAIN_SLEW_DB per chunk across its waveform crossfade (the
+# first packet takes its estimate immediately), then rounds peaks above 0.85 with a tanh soft knee.
 # Requests turn it on with `stream_normalize: true`.
 STREAM_NORMALIZE = os.environ.get('STREAM_NORMALIZE', 'false').lower() == 'true'
 # Raised-cosine fade-in over the first FADE_IN_MS of every response (app/fade.py), off by

@@ -31,6 +31,7 @@ from app import tracing
 from app import metrics
 from app.fade import fade_in_pcm16
 from app.crossfade import Crossfade
+from app.loudness import StreamNormalizer
 from app import lm_inprocess  # LM_BACKEND=inprocess only; imports vllm lazily
 from app import lm_native  # LM_BACKEND=native only; imports torch/flashinfer lazily
 lm_local = lm_native if LM_BACKEND == 'native' else lm_inprocess  # the in-process LM, when there is one
@@ -1315,83 +1316,20 @@ async def stream_speech(
         seg_len = chunk_size             # current window length; grows geometrically
         max_seg_tokens = max(chunk_size, int(STREAM_MAX_CHUNK_S * codebook_size))
         count = 0
-        # running loudness state (STREAM_NORMALIZE): cumulative sum-of-squares / count of
-        # active samples across the utterance so far, the running raw peak, and the
-        # currently applied gain.
-        norm_sq = 0.0
-        norm_n = 0
-        norm_peak = 0.0
-        norm_gain_db = None
-        # Seed from the rest of this reply (STREAM_NORMALIZE_CARRY). Each LiveKit chunk
-        # is its own request, so without this every chunk re-estimates its gain from its
-        # own first second and they land at different levels -- measured: 43% of replies
-        # carried a >3 dB step between chunks. With it, every chunk of one reply is
-        # normalized against the same accumulated statistic, and the estimate is drawn
-        # from whole previous chunks rather than one biased opening.
-        if stream_normalize and stream_normalize_carry and interleave is not None:
-            norm_sq, norm_n, norm_peak = interleave.loudness()
-            if norm_n:
-                logging.debug(
-                    f'interleave {interleave.key}: seeded loudness from '
-                    f'{norm_n / sr:.1f}s of prior audio'
-                )
-        # Freeze the gain once this much voiced audio has been seen: a causal AGC that
-        # keeps adapting produces audible mid-utterance gain drift ("damping"); a single
-        # per-utterance trim from the first second is within ~1 dB of the full-utterance
-        # estimate and moves nothing afterwards. Later peaks are absorbed by the limiter.
-        norm_lock_n = int(NORM_LOCK_S * sr)
-        # This turn's own loudness, kept apart from the seeded estimate above.
-        own_sq, own_n, own_peak = 0.0, 0, 0.0
-        # Peaky voices (crest factor ~19 dB, raw peaks already near full scale) hard-clip
-        # audibly when RMS-boosted. Cap the boost so gained peaks stay <= LIMITER_DRIVE,
-        # and round whatever still exceeds the knee with a tanh soft clip instead of the
-        # flat-top hard clip (which crackles).
-        LIMITER_KNEE = 0.85
-        LIMITER_DRIVE = 1.4
-
-        def normalize_chunk(y):
-            nonlocal norm_sq, norm_n, norm_peak, norm_gain_db, own_sq, own_n, own_peak
-            active = y[np.abs(y) > 10 ** (-50 / 20)]        # gate out silence (< -50 dBFS)
-            # `own_*` measures THIS turn and never stops, so what gets handed to the next
-            # chunk is the whole turn's level rather than whatever had been emitted by the
-            # time the gain locked -- the locked prefix is the loud opening, which is the
-            # bias this whole mechanism exists to remove. The estimate accumulators keep
-            # the seed mixed in; the measurement must not, or summing the history would
-            # count every earlier chunk again.
-            if len(active):
-                own_sq += float(np.sum(active.astype(np.float64) ** 2))
-                own_n += len(active)
-                own_peak = max(own_peak, float(np.abs(y).max()))
-            locked = norm_gain_db is not None and norm_n >= norm_lock_n
-            if not locked:
-                if len(active):
-                    norm_sq += float(np.sum(active.astype(np.float64) ** 2))
-                    norm_n += len(active)
-                    norm_peak = max(norm_peak, float(np.abs(y).max()))
-                if not norm_n:
-                    return y
-                est_db = 10 * np.log10(norm_sq / norm_n)    # == 20*log10(active RMS)
-                want_db = float(np.clip(TARGET_RMS_DB - est_db, -MAX_GAIN_DB, MAX_GAIN_DB))
-                if norm_peak > 0:
-                    want_db = min(want_db, 20 * np.log10(LIMITER_DRIVE / norm_peak))
-                if norm_gain_db is None:
-                    norm_gain_db = want_db
-                else:
-                    norm_gain_db += float(np.clip(want_db - norm_gain_db, -GAIN_SLEW_DB, GAIN_SLEW_DB))
-            y = y * (10 ** (norm_gain_db / 20))
-            over = np.abs(y) > LIMITER_KNEE
-            if np.any(over):
-                y = np.where(
-                    over,
-                    np.sign(y) * (LIMITER_KNEE + (1.0 - LIMITER_KNEE)
-                                  * np.tanh((np.abs(y) - LIMITER_KNEE) / (1.0 - LIMITER_KNEE))),
-                    y,
-                )
-            return y
+        normalizer = None
+        carry = stream_normalize_carry and interleave is not None
+        if stream_normalize:
+            seed = interleave.loudness() if carry else (0.0, 0, 0.0)
+            if seed[1]:
+                logging.debug(f'interleave {interleave.key}: seeded loudness from {seed[1] / sr:.1f}s of prior audio')
+            normalizer = StreamNormalizer(
+                target_db=TARGET_RMS_DB, max_gain_db=MAX_GAIN_DB, slew_db=GAIN_SLEW_DB,
+                lock_samples=int(NORM_LOCK_S * sr), seed=seed,
+            )
 
         def to_bytes(y):
-            if stream_normalize:
-                y = normalize_chunk(y)
+            if normalizer is not None:
+                y = normalizer.process(y, stitch.join_start, stitch.ramp)
             return (np.clip(y, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
 
         # left/past context: free latency-wise (tokens already exist), decoded then
@@ -1485,8 +1423,8 @@ async def stream_speech(
         # It has to happen here and not at commit time: the tokens are committed when
         # the LM finishes, which is before most of the audio exists. `update_loudness`
         # is a no-op when the turn has already aged out of the history.
-        if stream_normalize and stream_normalize_carry and interleave is not None and own_n:
-            interleave.update_loudness(own_sq, own_n, own_peak)
+        if normalizer is not None and carry and normalizer.own[1]:
+            interleave.update_loudness(*normalizer.own)
 
     async def audio_stream_legacy():
         buffer = []

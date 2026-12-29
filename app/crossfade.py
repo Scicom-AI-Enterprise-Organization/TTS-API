@@ -40,6 +40,7 @@ class Crossfade:
         self.adaptive = search > 0
         self.extra = max(0, min(search, context - self.half, chunk - width))
         self.pending = None
+        self.join_start = None  # ramp offset in the last emitted packet, absent on the first
 
     def push(self, audio, start, end, final):
         """Emit core [start, end) from this decode, including the previous join if any."""
@@ -49,6 +50,7 @@ class Crossfade:
         if not 0 <= start <= stop <= save_to <= len(audio):
             raise ValueError("decoder window lacks core or future context")
         parts = []
+        self.join_start = None
         if self.pending is not None:
             left = self.pending
             lo = start - h
@@ -56,6 +58,7 @@ class Crossfade:
                 raise ValueError("decoder window lacks room for the previous join")
             right = audio[lo:lo + len(left)]
             i, invert = choose_join(left, right, len(self.ramp)) if self.adaptive else (0, False)
+            self.join_start = i
             if invert:
                 # Invert the entire new window, including the tail used by the next join.
                 audio = -audio
