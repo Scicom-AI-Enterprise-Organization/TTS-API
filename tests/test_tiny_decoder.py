@@ -111,3 +111,21 @@ def test_neucodec_arch_refuses_a_conv_backbone(tmp_path):
     _write(tmp_path, 'decoder-finetuned', {'arch': 'neucodec'}, {'out.weight': torch.zeros(1922, D.DIM), 'out.bias': torch.zeros(1922)})
     with pytest.raises(ValueError):
         D.load_decoder(_codec(nn.Identity()), 'decoder-finetuned', local_dir=str(tmp_path))
+
+
+@needs_torch
+def test_conv_keeps_a_frozen_teacher_frozen(tmp_path):
+    _, sd = _conv_weights()
+    _write(tmp_path, 'model', CONV, sd)
+    codec = _codec(nn.Identity())
+    codec.generator.requires_grad_(False)
+    D.load_decoder(codec, str(tmp_path / 'model'))
+    assert not any(p.requires_grad for p in codec.generator.parameters())
+
+
+@needs_torch
+@pytest.mark.parametrize('cfg', [{'arch': 'unknown'}, {'arch': 'conv', 'sample_rate': 16000}])
+def test_reject_incompatible_decoder_config(tmp_path, cfg):
+    _write(tmp_path, 'model', cfg, {'out.bias': torch.zeros(1922)})
+    with pytest.raises(ValueError):
+        D.load_decoder(_codec(nn.Identity()), str(tmp_path / 'model'))

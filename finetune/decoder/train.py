@@ -214,6 +214,14 @@ def evaluate(G, fz, batches, mm, mel, E=None, hm=None):
     return {k: round(v, 4) for k, v in acc.items()}
 
 
+def training_source(rng, share, route, warmup):
+    """Return the batch's LM fraction and whether only the frozen decoder may supervise it."""
+    if not route:
+        return share, False
+    on_lm = not warmup and rng.random() < share
+    return float(on_lm), on_lm
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data', required=True, help='the folder finetune.decoder.prep wrote')
@@ -247,6 +255,10 @@ def main():
     ap.add_argument('--seed', type=int, default=0)
     a = ap.parse_args()
     W = {k: float(v) for k, v in (x.split('=') for x in a.w.split(','))}
+    if not 0 <= a.lm_codes <= 1:
+        ap.error('--lm-codes must be between zero and one')
+    if a.route and a.lm_codes and W.get('hb', 0) <= 0:
+        ap.error('routed LM steps require a positive hb weight in --w')
     mix = {k: float(v) for k, v in (x.split('=') for x in a.mix.split(','))}
     ls = not a.hinge
 
@@ -281,10 +293,13 @@ def main():
     train = AudioCodes(a.data, list(mix), 'train', min_frames=a.min_len, inputs=a.encoder, lm=use_lm)
     mix = {k: v for k, v in mix.items() if k in train.by_src}
     dev_set = AudioCodes(a.data, list(mix), 'dev', min_frames=250, inputs=a.encoder, lm=use_lm)
-    drng = random.Random(1234)
-    dev_batches = [tuple(x.to(dev) for x in dev_set.batch(drng, 250, 16)) for _ in range(6)]
-    drng = random.Random(1234)                                         # the same crops, the model's codes
-    dev_lm = [tuple(x.to(dev) for x in dev_set.batch(drng, 250, 16, lm=1.0)) for _ in range(6)] if use_lm else []
+    def dev_crops(lm):
+        # Sampling a code variant must never change the next clip or crop offset.
+        drng, variants = random.Random(1234), random.Random(1235)
+        return [tuple(x.to(dev) for x in dev_set.batch(drng, 250, 16, lm=lm, variant_rng=variants)) for _ in range(6)]
+
+    dev_batches = dev_crops(0.0)
+    dev_lm = dev_crops(1.0) if use_lm else []
     mm, mel, ms, tx = MultiMel(dev), mel_fn(dev), MultiSTFT(dev), Texture(dev, bins=not a.tx_time)
     hm = Harmonics(dev)
     hb, se = HighBandGuard(dev, lo=a.guard_lo), ShortErrors(dev)
@@ -326,17 +341,14 @@ def main():
     # quadratic warm-up, then a straight line down to an eighth of the peak
     sched = lambda s: (s / a.warmup) ** 2 if s < a.warmup else 1.0 - 0.875 * (s - a.warmup) / max(1, a.steps - a.warmup)
     log = open(f'{a.out}/log.jsonl', 'a')
-    best, t0, run = 1e9, time.time(), {}
+    best, t0, run, last_log = 1e9, time.time(), {}, 0
 
     def keep(path, step):
         torch.save({'state': ema.state_dict(), 'step': step, **({'enc': ema_e.state_dict()} if E is not None else {})}, path)
 
     for step in range(1, a.steps + 1):
         F = rng.randint(a.min_len, a.max_len)
-        share, on_lm = a.lm_codes, False
-        if a.route:                                                    # one kind of codes per step
-            on_lm = rng.random() < a.lm_codes
-            share = float(on_lm)
+        share, on_lm = training_source(rng, a.lm_codes, a.route, step <= a.d_warmup)
         b = [x.to(dev) for x in train.batch(rng, F, max(2, a.frames // F), mix, lm=share)]
         codes, yr = b[0], b[1]
         g_on = step > a.d_warmup
@@ -361,7 +373,7 @@ def main():
                 z0 = E0(codec, b[2], b[3])
                 run['agree0'] = run.get('agree0', 0.0) + float((new == quantize(codec, z0)[1]).float().mean())
             parts = {'ml': mm(y, yr), 'stay': torch.nn.functional.mse_loss(proj(z), proj(z0))}
-        if W.get('kd'):
+        if W.get('kd') and not on_lm:
             parts['kd'] = (mel(y) - mel(fz.released(codes))).abs().mean()
         if W.get('st') and not on_lm:
             parts['st'] = ms(y, yr)
@@ -371,7 +383,7 @@ def main():
             parts['hm'] = hm(y, yr)
         for g in opt.param_groups:
             g['lr'] = g['base'] * sched(max(step - a.d_warmup, 0))
-        if D is not None:
+        if D is not None and not on_lm:  # feature matching and D's real branch both read the recording
             for g in opt_d.param_groups:
                 g['lr'] = (a.lr_d or a.lr) * sched(step)
             o = rng.randrange(0, y.shape[1] - a.seg + 1) if y.shape[1] > a.seg else 0
@@ -410,17 +422,21 @@ def main():
         if not math.isfinite(float(loss.detach())):
             print('NOT_FINITE', step, flush=True)
             raise SystemExit(1)
-        if step % 100 == 0:
-            r = {'step': step, 'lr': round(a.lr * sched(step), 7), 's_per_step': round((time.time() - t0) / step, 3), **{k: round(v / 100, 4) for k, v in run.items()}}
+        evaluate_now = step % a.eval_every == 0 or step == a.steps
+        keep_now = step % a.keep_every == 0 or step == a.steps
+        if keep_now:
+            keep(f'{a.out}/s{step}.pt', step)
+        if step % 100 == 0 or evaluate_now:
+            count = step - last_log
+            last_log = step
+            r = {'step': step, 'lr': round(opt.param_groups[0]['lr'], 7), 's_per_step': round((time.time() - t0) / step, 3), **{k: round(v / count, 4) for k, v in run.items()}}
             run = {}
-            if step % a.eval_every == 0 or step == a.steps:
+            if evaluate_now:
                 r['dev'] = evaluate(ema, fz, dev_batches, mm, mel, ema_e, hm)
                 if dev_lm:
                     r['dev_lm'] = evaluate(ema, fz, dev_lm, mm, mel, None, hm)
                 keep(f'{a.out}/last.tmp', step)
                 os.replace(f'{a.out}/last.tmp', f'{a.out}/last.pt')
-                if step % a.keep_every == 0 or step == a.steps:
-                    keep(f'{a.out}/s{step}.pt', step)
                 score = r['dev']['ml'] + (r['dev_lm']['ml'] if dev_lm else 0.0)
                 if score < best:
                     best = score

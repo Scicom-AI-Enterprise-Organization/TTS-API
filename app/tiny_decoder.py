@@ -93,6 +93,10 @@ def load_decoder(codec, name="decoder-finetuned", repo=REPO, token=None, local_d
         cfg_path = hf_hub_download(repo, f"{name}/config.json", token=token)
         w_path = hf_hub_download(repo, f"{name}/model.safetensors", token=token)
     cfg = json.load(open(cfg_path))
+    if cfg.get("arch") not in ("neucodec", "conv"):
+        raise ValueError("unknown decoder architecture")
+    if cfg.get("sample_rate", 24000) != 24000:
+        raise ValueError("the decoder must produce 24 kHz audio")
     sd = load_file(w_path)
     out = {k[len("out."):]: v for k, v in sd.items() if k.startswith("out.")}
     g = codec.generator
@@ -110,7 +114,7 @@ def load_decoder(codec, name="decoder-finetuned", repo=REPO, token=None, local_d
         trunk.load_state_dict({k: v for k, v in sd.items() if not k.startswith("out.")})
         lin = nn.Linear(cfg["dim"], out["weight"].shape[0])
         lin.load_state_dict(out)
-        g.backbone = trunk.to(p.device, p.dtype).eval()
-        g.head.out = lin.to(p.device, p.dtype).eval()
+        g.backbone = trunk.to(p.device, p.dtype).requires_grad_(p.requires_grad).eval()
+        g.head.out = lin.to(p.device, p.dtype).requires_grad_(p.requires_grad).eval()
     codec.tiny_decoder = {"name": name, **cfg}
     return codec

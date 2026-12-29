@@ -264,6 +264,10 @@ if CODEC_DECODER and codec is not None:
     from app.tiny_decoder import load_decoder
     load_decoder(codec, CODEC_DECODER, repo=CODEC_DECODER_REPO)
     logging.info(f'codec decoder: {CODEC_DECODER} {codec.tiny_decoder}')
+    if CODEC_MASKED_BATCH and codec.tiny_decoder['arch'] == 'conv':
+        # decode_masked walks the released backbone's ResNet and transformer blocks.
+        logging.warning('Using equal-length codec batches for the convolutional decoder')
+        CODEC_MASKED_BATCH = False
 
 # VC_ENCODER: a distilled encoder for the /v1/audio/vc reference clip (app/tiny_encoder.py). It writes NeuCodec's
 # own codes; the decoder and everything on the TTS path are untouched.

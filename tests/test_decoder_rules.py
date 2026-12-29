@@ -79,3 +79,28 @@ def test_identical_decode_has_no_shortfall():
     y = voice(1.0)
     s = shortfalls(y, y)
     assert s['low'] == [] and s['mid'] == []
+
+
+def test_missing_or_fully_muted_audio_is_not_a_gain_change():
+    y = voice(1)
+    for missing in (np.zeros_like(y), y[:0], y[:SR // 3]):
+        d = dropouts(y, missing)
+        assert d['drop'] and d['drop'][-1][1] > .95 and d['gain_db'] == 0
+    assert dropouts(np.zeros_like(y), y)['add']
+
+
+def test_silent_bands_do_not_count_as_speaking():
+    pytest.importorskip('scipy')
+    y = voice(1)
+    silent = np.zeros_like(y)
+    assert shortfalls(y, silent)['low']
+    assert shortfalls(silent, silent)['mid_active_s'] == 0
+    assert shortfalls(y, y[:-4800])['low']
+
+
+def test_short_audio_does_not_fabricate_events():
+    pytest.importorskip('scipy')
+    y = voice(.0005)
+    assert not dropouts(y, y)['drop']
+    assert not shortfalls(y, y)['low']
+    assert len(frames_db(y)) == 1

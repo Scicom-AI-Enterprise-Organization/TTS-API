@@ -45,10 +45,13 @@ class AudioCodes:
         for codes, wav, off, n, uid, group, alts in self.by_src.get(src, []):
             yield uid, group, torch.from_numpy(alts[k][off:off + n].astype(np.int64)), wav[off * 480:(off + n) * 480].astype(np.float32) / 32767
 
-    def batch(self, rng, frames, size, mix=None, lm=0.0):
+    def batch(self, rng, frames, size, mix=None, lm=0.0, variant_rng=None):
         """`size` crops of exactly `frames` codes and their audio (one length, so nothing is padded).
         `mix`: the share of each source in a batch (default: by clip count).
-        `lm`: the share of crops that carry the language model's codes instead of the real ones (needs `lm=True`)."""
+        `lm`: the share of crops that carry the language model's codes instead of the real ones (needs `lm=True`).
+        Use a separate variant_rng to keep the same crop sequence when comparing two code sources."""
+        if variant_rng is None:
+            variant_rng = rng
         srcs = list(self.by_src)
         w = [mix.get(s, 0.0) if mix else len(self.by_src[s]) for s in srcs]
         cs, ys, y16, fb, tries = [], [], [], [], 0
@@ -60,7 +63,7 @@ class AudioCodes:
                 continue
             s = off + rng.randrange(n - frames + 1)
             if self.lm and rng.random() < lm:
-                codes = rng.choice(extra)
+                codes = variant_rng.choice(extra)
             cs.append(torch.from_numpy(codes[s:s + frames].astype(np.int64)))
             ys.append(torch.from_numpy(wav[s * 480:(s + frames) * 480].astype(np.float32) / 32767))
             if self.inputs:

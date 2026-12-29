@@ -16,6 +16,8 @@ BANDS = {'low': (0, 700), 'mid': (700, 3500)}
 
 def frames_db(y, win=480, hop=240):
     """Level of each 20 ms frame, every 10 ms."""
+    if len(y) < win:
+        y = np.pad(np.asarray(y, np.float64), (0, win - len(y)))
     n = 1 + max(0, (len(y) - win) // hop)
     idx = np.arange(n)[:, None] * hop + np.arange(win)[None, :]
     return 10 * np.log10((np.asarray(y, np.float64)[idx] ** 2).mean(1) + 1e-12)
@@ -30,35 +32,49 @@ def events(mask, value, step, min_len):
 
 def dropouts(ref, dec, down=15.0, min_ms=30):
     """-> {'drop': events, 'add': events, 'gain_db': float}. `add` is the reverse: the decode is loud where the recording is not."""
-    n = min(len(ref), len(dec))
-    a, b = frames_db(ref[:n]), frames_db(dec[:n])
-    speaking = a > a.max() - 25
-    gain = float(np.median((b - a)[speaking])) if speaking.any() else 0.0
+    ref, dec = _aligned(ref, dec)
+    a, b = frames_db(ref), frames_db(dec)
+    speaking = (a > a.max() - 25) & (a > -110)
+    gain = _gain(a, b, speaking)
     b = b - gain
     k = max(1, int(round(min_ms / 10)))
     return {'drop': events(speaking & ((a - b) > down), a - b, 0.01, k),
             'add': events((b > a.max() - 25) & ((b - a) > down), b - a, 0.01, k), 'gain_db': round(gain, 2)}
 
 
+def _aligned(ref, dec):
+    """An omitted tail is silence in the shorter signal. Never discard the error by truncating."""
+    length = max(len(ref), len(dec))
+    if length == 0:
+        raise ValueError("expected audio samples")
+    return tuple(np.pad(y, (0, length - len(y))) if len(y) < length else y for y in (ref, dec))
+
+
+def _gain(a, b, speaking):
+    # The -120 dB numerical floor is not a gain estimate. An all-zero decode must fail.
+    valid = speaking & (b > -110)
+    return float(np.median((b - a)[valid])) if valid.any() else 0.0
+
+
 def band_envelope(y, lo, hi, win=192, hop=48):
     """Energy of one band in an 8 ms window, read every 2 ms (dB)."""
     from scipy.signal import butter, sosfiltfilt
     sos = butter(4, [lo, hi], btype='band', fs=SR, output='sos') if lo > 0 else butter(4, hi, btype='low', fs=SR, output='sos')
-    z = sosfiltfilt(sos, np.asarray(y, np.float64)) ** 2
+    z = sosfiltfilt(sos, np.asarray(y, np.float64), padlen=min(len(y) - 1, 3 * (2 * len(sos) + 1))) ** 2
     w = np.hanning(win)
-    return 10 * np.log10(np.convolve(z, w / w.sum(), mode='same')[::hop] + 1e-12)
+    start = (win - 1) // 2
+    return 10 * np.log10(np.convolve(z, w / w.sum())[start:start + len(y):hop] + 1e-12)
 
 
 def shortfalls(ref, dec, down=8.0, min_ms=6):
     """-> {'low': events, 'mid': events, 'low_active_s': s, 'mid_active_s': s}; rates are events per minute of active band."""
-    n = min(len(ref), len(dec))
+    ref, dec = _aligned(ref, dec)
     out, gain = {}, None
     for name, (lo, hi) in BANDS.items():
-        e0, e1 = band_envelope(ref[:n], lo, hi), band_envelope(dec[:n], lo, hi)
+        e0, e1 = band_envelope(ref, lo, hi), band_envelope(dec, lo, hi)
         if gain is None:
-            sp = e0 > e0.max() - 25
-            gain = float(np.median((e1 - e0)[sp])) if sp.any() else 0.0
-        active = e0 > e0.max() - 20
+            gain = _gain(e0, e1, (e0 > e0.max() - 25) & (e0 > -110))
+        active = (e0 > e0.max() - 20) & (e0 > -110)
         d = e0 - (e1 - gain)
         out[name] = events(active & (d > down), d, 0.002, max(1, int(round(min_ms / 2))))
         out[name + '_active_s'] = round(float(active.sum() * 0.002), 2)
