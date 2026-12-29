@@ -62,6 +62,45 @@ def masked_kl(student_logits, teacher_logits, positions, eos_weight=1.0, *, eos_
     return losses.sum(), positions.numel()
 
 
+def stop_kl_sums(student_logits, teacher_logits, targets, valid, *, stop_ids=STOP_IDS):
+    """Match the teacher's probability of stopping on identical causal prefixes.
+
+    Pass [rows, vocab] logits and the next token ID at each row. Mark only
+    recorded current-turn targets in valid, excluding history and padding
+    (both can contain stop IDs). A cropped take has no final stop target.
+
+    Return (end_sum, end_count, speech_sum, speech_count) for separate means
+    over the full batch. Clamp each denominator to at least one. A long
+    utterance should not dilute the loss on the single actual ending.
+    """
+    if student_logits.ndim != 2 or teacher_logits.shape != student_logits.shape:
+        raise ValueError("expected matching [rows, vocab] logits")
+    if targets.shape != student_logits.shape[:1] or valid.shape != targets.shape:
+        raise ValueError("expected one target and validity flag per row")
+    vocab = student_logits.size(1)
+    if (not stop_ids or len(set(stop_ids)) != len(stop_ids) or len(stop_ids) == vocab
+            or not 0 <= min(stop_ids) <= max(stop_ids) < vocab):
+        raise ValueError("expected distinct stop IDs and at least one continuation ID")
+    ids = torch.as_tensor(stop_ids, device=student_logits.device, dtype=torch.long)
+
+    def binary_log_probs(logits):
+        # Compute both masses directly. Subtracting p(stop) from one loses
+        # the continuation gradient when a confident stop rounds to one.
+        z = logits.float()
+        stop = z.index_select(1, ids).logsumexp(1)
+        speech = z.index_fill(1, ids, -torch.inf).logsumexp(1)
+        return torch.stack((stop, speech), dim=1).log_softmax(1)
+
+    teacher = binary_log_probs(teacher_logits.detach())
+    student = binary_log_probs(student_logits)
+    losses = F.kl_div(student, teacher, log_target=True, reduction='none').sum(1)
+    end = (targets[:, None] == ids).any(1)
+    valid = valid.bool()
+    at_end, in_speech = valid & end, valid & ~end
+    return ((losses * at_end).sum(), at_end.sum(),
+            (losses * in_speech).sum(), in_speech.sum())
+
+
 @torch.no_grad()
 def stop_stats(logits, eos_index, *, prompt_len=1, stop_ids=STOP_IDS):
     """Return total stop probability at the true end and its earlier peak.

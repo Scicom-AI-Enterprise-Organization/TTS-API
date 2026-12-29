@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip('torch')
 from finetune.lm.repair import (build_pair, check_disjoint, kl_positions, make_eval_windows,
-                                masked_kl, repair_loss, stop_stats)
+                                masked_kl, repair_loss, stop_kl_sums, stop_stats)
 
 
 @pytest.mark.parametrize('eos, last, tail', [(1003, 1002, 65), (None, 1001, 64)])
@@ -56,6 +56,48 @@ def test_masked_kl_matches_reference_direction_weight_and_gradient():
     assert masked_kl(student, student, positions)[0].abs() < 1e-6
     with pytest.raises(ValueError):
         masked_kl(student, teacher, positions, eos_weight=2.)
+
+
+def test_stop_kl_excludes_history_and_padding_and_matches_bernoulli():
+    # Closed history, current speech + end, another true end, padded row.
+    targets = torch.tensor([1, 0, 3, 1, 3])
+    valid = torch.tensor([0., 1., 1., 1., 0.])
+    teacher = torch.tensor([[.1, .5, .1, .3], [.4, .1, .4, .1], [.1, .4, .1, .4],
+                            [.1, .2, .2, .5], [.1, .4, .1, .4]]).log().requires_grad_()
+    student = torch.zeros_like(teacher, requires_grad=True)
+    end, ne, speech, ns = stop_kl_sums(student, teacher, targets, valid, stop_ids=(1, 3))
+    assert (ne, ns) == (2, 1)
+    q = torch.tensor([[.2, .8], [.8, .2], [.7, .3]])
+    expected = (q * (q / .5).log()).sum(1)
+    torch.testing.assert_close(speech, expected[0])
+    torch.testing.assert_close(end, expected[1:].sum())
+    (end / ne + speech / ns).backward()
+    assert teacher.grad is None
+    assert student.grad[[0, 4]].count_nonzero() == 0
+    assert (student.grad[1, [1, 3]] > 0).all()
+    assert (student.grad[2:4, [1, 3]] < 0).all()
+
+
+def test_stop_kl_cropped_take_and_saturated_logits():
+    # Teacher favors continuing. Preserve its gradient even at p(stop) ~ 1.
+    student = torch.tensor([[0., 90., 90.]], dtype=torch.bfloat16, requires_grad=True)
+    teacher = torch.tensor([[90., 0., 0.]])
+    end, ne, speech, ns = stop_kl_sums(student, teacher, torch.tensor([0]),
+                                        torch.tensor([True]), stop_ids=(1, 2))
+    assert end == ne == 0 and ns == 1
+    assert speech.dtype == torch.float32 and torch.isfinite(speech)
+    (end / ne.clamp_min(1) + speech / ns).backward()
+    assert torch.isfinite(student.grad).all() and student.grad[0, 0] < 0
+
+
+def test_stop_kl_preserves_total_mass_when_stop_ids_swap():
+    logits = torch.tensor([[0., 8., -1.]])
+    args = logits, logits[:, [0, 2, 1]], torch.tensor([1]), torch.tensor([True])
+    end, ne, speech, ns = stop_kl_sums(*args, stop_ids=(1, 2))
+    assert end.abs() < 1e-6 and ne == 1 and speech == ns == 0
+    for invalid in ((), (1, 1), (0, 1, 2), (1, 3)):
+        with pytest.raises(ValueError):
+            stop_kl_sums(*args, stop_ids=invalid)
 
 
 def test_stop_probabilities_ignore_prompt_and_padding():
