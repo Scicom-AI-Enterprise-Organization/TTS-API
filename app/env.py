@@ -78,6 +78,8 @@ SPEAKERS = os.environ.get('SPEAKERS', 'husein,idayu')
 DEFAULT_TEMPERATURE = float(os.environ.get('DEFAULT_TEMPERATURE', '0.6'))
 DEFAULT_REPETITION_PENALTY = float(os.environ.get('DEFAULT_REPETITION_PENALTY', '1.15'))
 DEFAULT_MAX_TOKENS = int(os.environ.get('DEFAULT_MAX_TOKENS', '3072'))
+# Limit speech generation using just this turn's normalized text (all LM backends).
+LENGTH_GUARD = os.environ.get('LENGTH_GUARD', 'false').lower() == 'true'
 # 2.0 => first decode window = 100 tokens = 2.0s of audio.
 DEFAULT_PLAYBACK_SPEED = float(os.environ.get('DEFAULT_PLAYBACK_SPEED', '2.0'))
 DEFAULT_PLAYBACK_OVERLAP_SPEED = float(os.environ.get('DEFAULT_PLAYBACK_OVERLAP_SPEED', '0.2'))

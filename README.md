@@ -56,6 +56,7 @@ Copy [.env_example](.env_example) to `.env` and adjust as needed. See [app/env.p
 | `DEFAULT_TEMPERATURE` | `0.6` | Sampling temperature |
 | `DEFAULT_REPETITION_PENALTY` | `1.15` | Repetition penalty |
 | `DEFAULT_MAX_TOKENS` | `3072` | Max output tokens |
+| `LENGTH_GUARD` | `false` | Cap `/v1/audio/speech` generation from the current normalized text on all LM backends, including token responses. The smaller of this estimate, the caller limit and available context wins. A length finish skips history storage and fades the final 20 ms of audio. Long inputs can still reach the original limit. Check slow readings and unusual spellings before enabling. |
 | `DEFAULT_PLAYBACK_SPEED` | `2.0` | First decode window in seconds ×50 tokens (2.0 ⇒ 100 tokens = 2 s). The first audio byte waits for this many tokens (+ overlap) from the LM, so it is the TTFB knob: 2.0 ⇒ ~220 ms, 1.5 ⇒ ~170 ms, 0.75 ⇒ ~100 ms at 530 tok/s; 0.75 was verified transcript-identical to a one-shot decode, 0.5 skews the loudness normalizer +1 dB (see [CLAUDE.md](CLAUDE.md), *Time to first byte*) |
 | `STREAM_CHUNK_GROWTH` | `2.0` | Each later decode window grows by this factor (1.0 = fixed windows) |
 | `STREAM_MAX_CHUNK_S` | `10.0` | Cap on grown decode windows (seconds) |

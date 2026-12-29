@@ -29,6 +29,7 @@ from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
 from app import metrics
 from app.fade import fade_in_pcm16
+from app.length_guard import fade_on_cut, token_budget
 from app.crossfade import Crossfade
 from app import lm_inprocess  # LM_BACKEND=inprocess only; imports vllm lazily
 from app import lm_native  # LM_BACKEND=native only; imports torch/flashinfer lazily
@@ -946,6 +947,7 @@ async def stream_speech(
     speaking_rate=DEFAULT_SPEAKING_RATE,
     interleave=None,
     extra_headers=None,
+    guard_length=False,
 ):
     """`interleave` is the request's RequestInterleave (app/interleave.py) or None: when
     set, the prompt already carries the previous turns and the LM reader commits this
@@ -1032,8 +1034,10 @@ async def stream_speech(
         return out
 
     queue = asyncio.Queue()
+    length_cut = False
 
     async def generate_audio_stream():
+        nonlocal length_cut
         # The consumer blocks on `queue` until it sees a terminator, so EVERY exit path
         # of this producer must leave one behind -- including cancellation and unexpected
         # exceptions. A missing terminator strands the consumer forever, which under load
@@ -1230,6 +1234,10 @@ async def stream_speech(
             tracing.record_exception(lm_span, e)
             queue.put_nowait({'error': str(e)})
         finally:
+            # Publish the final attempt's status before the consumer sees EOF.
+            length_cut = guard_length and finish_reason == 'length'
+            if length_cut:
+                logging.warning('Speech hit generation limit (%d tokens)', max_tokens)
             tracing.end_span(lm_span, attrs={
                 'lm.deltas': n_deltas, 'lm.finish_reason': finish_reason or '',
             })
@@ -1480,7 +1488,7 @@ async def stream_speech(
         # It has to happen here and not at commit time: the tokens are committed when
         # the LM finishes, which is before most of the audio exists. `update_loudness`
         # is a no-op when the turn has already aged out of the history.
-        if stream_normalize and stream_normalize_carry and interleave is not None and own_n:
+        if stream_normalize and stream_normalize_carry and interleave is not None and own_n and not length_cut:
             interleave.update_loudness(own_sq, own_n, own_peak)
 
     async def audio_stream_legacy():
@@ -1578,6 +1586,9 @@ async def stream_speech(
         # Last stage before transport, so it shapes exactly the first samples a caller hears
         # whatever came before (crossfade, loudness gain, time stretch). See app/fade.py.
         stitched = fade_in_pcm16(stitched, int(round(FADE_IN_MS * sr / 1000)))
+    if guard_length:
+        # After time stretch so the fade is always 20 ms of playback.
+        stitched = fade_on_cut(stitched, lambda: length_cut, sr // 50)
     func = with_producer_cleanup(stitched)
     return await audio_response(func, response_format, stream, stream_format, extra_headers)
 
@@ -2143,6 +2154,10 @@ async def tts_stream(data: TTSRequest, request: Request = None):
             interleave, max_tokens = load_interleave(
                 interleave_key, speaker, s, data.max_tokens, data.max_retain_interleave,
             )
+        if LENGTH_GUARD:
+            # Clamp after fitting history so generation keeps the same prompt.
+            # Both audio and token responses send this limit to the LM itself.
+            max_tokens = min(max_tokens, token_budget(s))
         # with no history this is exactly the plain single-turn prompt
         prompt = build_prompt(interleave.turns if interleave is not None else [], speaker, s)
         logging.info(f'prompt: {prompt_for_log(prompt)}')
@@ -2167,6 +2182,7 @@ async def tts_stream(data: TTSRequest, request: Request = None):
         stream_normalize_carry=data.stream_normalize_carry,
         speaking_rate=data.speaking_rate,
         interleave=interleave,
+        guard_length=LENGTH_GUARD and not DUMMY_TOKENS_FILE,
         extra_headers=interleave.headers() if interleave is not None else None,
     )
 
