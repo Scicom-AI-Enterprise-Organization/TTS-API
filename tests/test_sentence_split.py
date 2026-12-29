@@ -201,7 +201,7 @@ def test_first_audio_arrives_before_first_piece_finishes(api, fmt):
             assert (await anext(stream)).startswith(b"RIFF")
         assert await asyncio.wait_for(anext(stream), 2)
         await stream.aclose()
-        await asyncio.wait_for(closed.wait(), 2)
+        assert closed.is_set()
         assert len(calls) == 1
 
     asyncio.run(check())
@@ -374,3 +374,22 @@ def test_professional_titles_at_default_boundary(title):
     first = f"The name on the letter that arrived this morning is {title} Lim."
     second = "We will visit the house tomorrow morning."
     assert split_sentences(first + " " + second, 60, 40) == [first, second]
+
+
+def test_wav_header_only_does_not_start_lm(api):
+    async def check():
+        started = asyncio.Event()
+
+        async def generate(prompt, body):
+            started.set()
+            await asyncio.Event().wait()
+            yield "", "stop"
+
+        stream = await request(api, generate, "stream_wav")
+        assert len(await anext(stream)) == 44
+        await asyncio.sleep(0)
+        await stream.aclose()
+        assert not started.is_set()
+        assert not api["interleave_store"].get("id")
+
+    asyncio.run(check())

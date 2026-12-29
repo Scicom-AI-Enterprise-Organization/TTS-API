@@ -1005,12 +1005,11 @@ async def stream_speech(
         'stream': True,
     }
 
-    # `tts.stream` covers the whole response, which outlives this function: the
-    # generator below is iterated by Starlette after we return, so the span is started
-    # by hand here and ended in with_producer_cleanup(). Its context is the explicit
-    # parent for everything that runs off this task (the LM producer, each decode).
+    # A WAV consumer may close after the header without ever reading PCM.
+    # Start the stream span and LM task together on the first PCM read.
     traced = tracing.enabled
-    stream_span = tracing.start_span('tts.stream', attrs={
+    stream_span = stream_ctx = None
+    stream_attrs = {
         'tts.model': model,
         'tts.max_tokens': max_tokens,
         'tts.temperature': temperature,
@@ -1026,8 +1025,7 @@ async def stream_speech(
         'tts.interleave_id': interleave.key if interleave is not None else '',
         'tts.interleave_turns': len(interleave.turns) if interleave is not None else 0,
         'tts.interleave_tokens': interleave.tokens if interleave is not None else 0,
-    })
-    stream_ctx = tracing.context_with(stream_span)
+    }
     t_stream_start = time.perf_counter() if traced else 0.0
     # Aggregates, attached to `tts.stream` when the response finishes. Aggregated
     # rather than spanned because a request streams thousands of LM tokens: a span
@@ -1306,8 +1304,6 @@ async def stream_speech(
             # while the task is being cancelled. A duplicate terminator is harmless:
             # the consumer stops at the first one and drops the queue.
             queue.put_nowait(None)
-
-    producer_task = asyncio.create_task(generate_audio_stream())
 
     samples_per_token = sr // codebook_size                  # 480 samples / speech token
     chunk_size = int(playback_speed * codebook_size)         # tokens finalized per step (hop)
@@ -1604,6 +1600,10 @@ async def stream_speech(
         sessions/sockets open until the app stops responding.
         """
         async def _wrapped():
+            nonlocal stream_span, stream_ctx
+            stream_span = tracing.start_span('tts.stream', attrs=stream_attrs)
+            stream_ctx = tracing.context_with(stream_span)
+            producer_task = asyncio.create_task(generate_audio_stream())
             try:
                 async for chunk in gen:
                     yield chunk
@@ -1611,11 +1611,13 @@ async def stream_speech(
                 tracing.record_exception(stream_span, e)
                 raise
             finally:
-                if not producer_task.done():
-                    producer_task.cancel()
-                # the only place that runs for every exit path of the response,
-                # streaming or not -- so it is where `tts.stream` ends.
-                tracing.end_span(stream_span, attrs=stats)
+                try:
+                    if not producer_task.done():
+                        producer_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await producer_task
+                finally:
+                    tracing.end_span(stream_span, attrs=stats)
         return _wrapped()
 
     stitched = audio_stream_crossfade() if STREAM_CROSSFADE else audio_stream_legacy()
