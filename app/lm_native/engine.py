@@ -133,6 +133,16 @@ def _penalizable_tokens(eos, vocab, device):
     return mask
 
 
+def _unstick_blocked(eos, vocab, device):
+    """Build once before graph capture. Keep only speech and checkpoint stops."""
+    blocked = torch.ones(vocab, dtype=torch.bool, device=device)
+    blocked[SPEECH_START:SPEECH_END] = False
+    if not eos or any(not isinstance(i, int) or not 0 <= i < vocab for i in eos):
+        raise ValueError("LM_UNSTICK_TOKENS requires valid checkpoint EOS token IDs")
+    blocked[list(eos)] = False
+    return blocked
+
+
 class Engine:
     def __init__(self, model_path: str, tokenizer, *, device='cuda', max_seqs=128, kv_gb=16.0, page_size=16,
                  max_model_len=8192, prefill_budget=8192, cuda_graph=True):
@@ -176,6 +186,7 @@ class Engine:
         self.cur_tok = torch.zeros(R, dtype=torch.int64, device=dev)
         if LM_UNSTICK_TOKENS:
             self.speech_runs = torch.zeros(R, dtype=torch.int32, device=dev)
+            self.unstick_blocked = _unstick_blocked(self.eos, m.vocab, dev)
         self.rep_t = torch.ones(R, dtype=torch.float32, device=dev)
         self.temp_t = torch.ones(R, dtype=torch.float32, device=dev)
         self.true_ = torch.ones((), dtype=torch.bool, device=dev)  # a device True: no host copy inside a graph
@@ -587,7 +598,7 @@ class Engine:
             runs = self.speech_runs.index_select(0, rows)
             active = runs >= LM_UNSTICK_TOKENS
             temp = torch.where(active, temp.clamp_min(1.), temp)
-            l[:, SPEECH_END:].masked_fill_(active[:, None], -torch.inf)
+            l.masked_fill_(active[:, None] & self.unstick_blocked, -torch.inf)
         greedy = temp < 1e-5
         probs = (l / torch.where(greedy, torch.ones_like(temp), temp)[:, None]).softmax(-1)
         tok = probs.div_(torch.empty_like(probs).exponential_()).argmax(-1)

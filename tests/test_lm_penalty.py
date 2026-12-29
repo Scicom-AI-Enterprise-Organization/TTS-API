@@ -36,7 +36,8 @@ def native(monkeypatch, enabled, prompt, unstick=0, vocab=8):
     engine.block_table = torch.zeros(2, 1, dtype=torch.int32)
     engine.device = torch.device("cpu")
     engine.pin = NS(to=lambda x, dtype, device: torch.tensor(x, dtype=dtype, device=device))
-    engine.penalizable = module["_penalizable_tokens"](STOPS, vocab, engine.device)
+    engine.eos = ({0} if vocab == 8 else {151643, 151645}) if unstick else STOPS
+    engine.penalizable = module["_penalizable_tokens"](engine.eos, vocab, engine.device)
     engine.penalty = torch.ones(2, vocab, dtype=torch.bool)  # stale state from prior requests
     engine.rep_t = torch.ones(2)
     engine.temp_t = torch.ones(2)
@@ -46,6 +47,7 @@ def native(monkeypatch, enabled, prompt, unstick=0, vocab=8):
         # Small vocabulary with IDs 1 and 2 as speech, 0 as EOS and 3+ as padding.
         if vocab == 8:
             engine._sample.__globals__.update(SPEECH_START=1, SPEECH_END=3)
+        engine.unstick_blocked = module["_unstick_blocked"](engine.eos, vocab, engine.device)
         engine.speech_runs = torch.tensor([0, 42], dtype=torch.int32)
     engine._admit()
     return engine
@@ -247,6 +249,27 @@ def test_unstick_speech_boundaries(monkeypatch, speech, stop):
             assert e.speech_runs[1] == 0
     logits.fill_(-torch.inf)
     logits[0, stop] = 0.
-    logits[0, 217206:] = 1000.
+    logits[0, [0, 123, 151669, 217206, 217207]] = 1000.
     assert e._sample(logits, rows).item() == stop
     assert e.speech_runs[1] == 0
+
+
+@pytest.mark.parametrize("skip_stop", [False, True])
+def test_recovery_mask_is_local_to_active_row(monkeypatch, skip_stop):
+    e = native(monkeypatch, skip_stop, [151645], unstick=75, vocab=217208)
+    e.temp_t.fill_(.3)
+    e.penalty[0].zero_()
+    e.speech_runs[:] = torch.tensor([74, 75])
+    e.cur_tok.fill_(151670)
+    # Reverse batch order to catch masking by batch position instead of request.
+    rows = torch.tensor([1, 0])
+    logits = torch.full((2, 217208), -torch.inf)
+    logits[:, 123] = 1000.
+    logits[:, 151670] = 1.
+    assert e._sample(logits, rows).tolist() == [151670, 123]
+    assert e.speech_runs.tolist() == [0, 76]
+    assert e.penalty[1, 123].item() is False
+    assert e.penalty[0, 123].item() is True
+    # Both endpoints and both stops, with no other non-speech ID admitted.
+    allowed = (~e.unstick_blocked).nonzero().flatten()
+    assert torch.equal(allowed, torch.cat((torch.tensor([151643, 151645]), torch.arange(151670, 217206))))
