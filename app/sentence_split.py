@@ -92,6 +92,7 @@ class SentencePlan:
     final_cut: bool = False
     length_cuts: int = 0
     repeat_cuts: int = 0
+    trimmed_tokens: int = 0
 
     def fit(self, piece, remaining):
         limit = min(remaining, token_budget(piece)) if env.LENGTH_GUARD else remaining
@@ -105,7 +106,7 @@ class SentencePlan:
         codes = []
         pending = ""
         reason = None
-        previous, repeats = None, 0
+        previous, repeats, trimmed = None, 0, 0
         async with aclosing(stream):
             async for delta, finish in stream:
                 if await disconnected():
@@ -115,20 +116,26 @@ class SentencePlan:
                 if not batch:
                     continue
                 if env.REPEAT_GUARD:
-                    for i, code in enumerate(batch):
+                    kept = []
+                    for code in batch:
                         repeats = repeats + 1 if code == previous else 1
                         previous = code
+                        if repeats <= env.REPEAT_KEEP_TOKENS:
+                            kept.append(code)
+                        else:
+                            trimmed += 1
                         if repeats >= env.REPEAT_GUARD_TOKENS:
-                            batch = batch[:i + 1]
                             reason = "repeat"
                             break
+                    batch = kept
                 codes.extend(batch)
                 if hold:
                     if len(codes) < hold and reason != "repeat":
                         continue
                     hold = 0
                     batch = codes[:]
-                await emit(speech_tokens.delta(tokens_to_str(batch), batch))
+                if batch:
+                    await emit(speech_tokens.delta(tokens_to_str(batch), batch))
                 if reason == "repeat":
                     break  # aclosing aborts the LM request immediately
 
@@ -136,7 +143,7 @@ class SentencePlan:
             raise RuntimeError("Sentence generation ended without a valid finish reason")
         if hold and codes and reason == "length":
             await emit(speech_tokens.delta(tokens_to_str(codes), codes))
-        return codes, reason
+        return codes, reason, trimmed
 
     async def run(self, open_stream, emit, disconnected):
         """Stream codes immediately. Only an explicit caller limit spans pieces."""
@@ -150,13 +157,15 @@ class SentencePlan:
                 if self.prompts is not None:
                     self.prompts.append(prompt)
                 hold = fallback_hold_tokens(piece) if turns and env.INTERLEAVE_FALLBACK else 0
-                codes, reason = await self._attempt(open_stream(prompt, limit), emit, hold, disconnected)
+                codes, reason, trimmed = await self._attempt(
+                    open_stream(prompt, limit), emit, hold, disconnected)
                 if reason == "stop" and len(codes) < hold:
                     # No codes emitted yet. Retry only this piece without history.
                     turns = []
                     continue
                 break
 
+            self.trimmed_tokens += trimmed
             self.final_cut = reason != "stop"
             if reason == "stop":
                 if not codes:
@@ -168,7 +177,8 @@ class SentencePlan:
                 self.length_cuts += 1
 
             if self.shared_limit:
-                remaining -= len(codes) + int(reason == "stop")
+                # A caller limit counts raw LM output, including discarded repeats.
+                remaining -= len(codes) + trimmed + int(reason == "stop")
                 if remaining <= 0 and index + 1 < len(self.pieces):
                     if not self.final_cut:
                         self.length_cuts += 1

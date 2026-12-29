@@ -955,8 +955,8 @@ async def run_sentences(plan, body, headers, request, emit):
         try:
             return await plan.run(open_stream, emit, disconnected)
         finally:
-            logging.info('Speech guards length_cuts=%d repeat_cuts=%d',
-                         plan.length_cuts, plan.repeat_cuts)
+            logging.info('Speech guards length_cuts=%d repeat_cuts=%d trimmed_tokens=%d',
+                         plan.length_cuts, plan.repeat_cuts, plan.trimmed_tokens)
 
 
 async def stream_speech(
@@ -2197,6 +2197,8 @@ async def speech_tokens_response(data, prompt, max_tokens, interleave, normalize
         model=data.model, voice=data.voice, text_in=data.input, normalized=normalized,
         completion=completion, finish_reason=finish,
         prompt=prompt if data.return_prompt else None, interleave=ileave)
+    if sentences is not None and sentences.trimmed_tokens:
+        result['trimmed_tokens'] = sentences.trimmed_tokens
     if sentences is not None and data.return_prompt:
         result['prompts'] = sentences.prompts
     return JSONResponse(result, headers=interleave.headers() if interleave is not None else None)

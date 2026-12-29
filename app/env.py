@@ -84,7 +84,8 @@ SENTENCE_SPLIT = os.environ.get('SENTENCE_SPLIT', 'false').lower() == 'true'
 SENTENCE_SPLIT_MIN_CHARS = max(1, int(os.environ.get('SENTENCE_SPLIT_MIN_CHARS', '60')))
 SENTENCE_SPLIT_PIECE_CHARS = max(1, int(os.environ.get('SENTENCE_SPLIT_PIECE_CHARS', '40')))
 REPEAT_GUARD = os.environ.get('REPEAT_GUARD', 'false').lower() == 'true'
-REPEAT_GUARD_TOKENS = max(1, int(os.environ.get('REPEAT_GUARD_TOKENS', '250')))
+REPEAT_KEEP_TOKENS = max(1, int(os.environ.get('REPEAT_KEEP_TOKENS', '100')))
+REPEAT_GUARD_TOKENS = max(1, int(os.environ.get('REPEAT_GUARD_TOKENS', '1250')))
 # 2.0 => first decode window = 100 tokens = 2.0s of audio.
 DEFAULT_PLAYBACK_SPEED = float(os.environ.get('DEFAULT_PLAYBACK_SPEED', '2.0'))
 DEFAULT_PLAYBACK_OVERLAP_SPEED = float(os.environ.get('DEFAULT_PLAYBACK_OVERLAP_SPEED', '0.2'))

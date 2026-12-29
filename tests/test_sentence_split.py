@@ -53,7 +53,8 @@ def test_boundaries():
 @pytest.fixture
 def api(monkeypatch):
     """Load only the actual request handlers, avoiding model startup at module import."""
-    for key, value in dict(LENGTH_GUARD=True, REPEAT_GUARD=False, REPEAT_GUARD_TOKENS=250,
+    for key, value in dict(LENGTH_GUARD=True, REPEAT_GUARD=False, REPEAT_GUARD_TOKENS=1250,
+                           REPEAT_KEEP_TOKENS=100,
                            INTERLEAVE_FALLBACK=True, INTERLEAVE_MAX_S=20, LM_MAX_MODEL_LEN=4096,
                            INTERLEAVE_MIN_GEN_TOKENS=1000, DUMMY_TOKENS_FILE="",
                            SENTENCE_SPLIT=True, SENTENCE_SPLIT_MIN_CHARS=1,
@@ -90,7 +91,7 @@ TEXT = "First phrase. Second phrase? Third phrase!"
 
 
 async def request(api, generate, fmt="tokens", backend="native", key="id", text=TEXT,
-                  limit=None, disconnected=None, rate=1.0):
+                  limit=None, disconnected=None, rate=1.0, hop=1.):
     async def lines(body):
         async for delta, reason in generate(body["prompt"], body):
             choice = dict(text=delta, finish_reason=reason)
@@ -106,7 +107,7 @@ async def request(api, generate, fmt="tokens", backend="native", key="id", text=
     data = NS(input="Unexpanded", mode="rule", voice="v", model="m", max_tokens=limit or 3072,
               model_fields_set={"max_tokens"} if limit else set(), interleave_id=key,
               max_retain_interleave=5, temperature=.3, repetition_penalty=1.15,
-              playback_speed=1., playback_overlap_speed=.2, stream_normalize=True,
+              playback_speed=hop, playback_overlap_speed=.2, stream_normalize=True,
               stream_normalize_carry=True, response_format={"sse": "pcm", "stream_wav": "wav"}.get(fmt, fmt),
               stream_format="sse" if fmt == "sse" else "audio", stream=fmt != "wav",
               speaking_rate=rate, return_prompt=True)
@@ -271,9 +272,9 @@ def test_repeat_across_delta_boundary_aborts_only_this_piece(api, monkeypatch, c
         try:
             if len(seen) == 2:
                 yield "<|s_8|>" * 249 + "<|s_1|><|s_", None
-                yield "2|>" + "<|s_2|>" * 248, None
+                yield "2|>" + "<|s_2|>" * 1248, None
                 yield speech_tokens.delta("<|s_2|><|s_3|>", [2, 3]), None
-                pytest.fail("continued after the 250th code")
+                pytest.fail("continued after the 1250th code")
             yield "<|s_4|>" * 60, "stop"
         finally:
             closed.append(prompt)
@@ -281,7 +282,8 @@ def test_repeat_across_delta_boundary_aborts_only_this_piece(api, monkeypatch, c
     monkeypatch.setattr(env, "LENGTH_GUARD", False)
     with caplog.at_level(logging.INFO):
         out = asyncio.run(request(api, generate))
-    assert out["tokens"] == [4] * 60 + [8] * 249 + [1] + [2] * 250 + [4] * 60
+    assert out["tokens"] == [4] * 60 + [8] * 100 + [1] + [2] * 100 + [4] * 60
+    assert out["trimmed_tokens"] == 149 + 1150
     assert seen == closed and "Second" not in seen[2] and "First" in seen[2]
     assert out["finish_reason"] == "length" and not out["interleave"]["stored"]
     assert "length_cuts=0 repeat_cuts=1" in caplog.text
@@ -294,7 +296,7 @@ def test_repeat_guard_alone_fades_after_stretch(api, monkeypatch, backend):
         monkeypatch.setattr(env, key, api[key])
 
     async def check():
-        stream = await request(api, source([], count=300), "pcm", backend, rate=1.2)
+        stream = await request(api, source([], count=1300), "pcm", backend, rate=1.2)
         pcm = b"".join([b async for b in stream])
         assert pcm[-2:] == b"\0\0" and any(pcm[-960:])
         assert len(pcm) < 250 * 480 * 2
@@ -326,7 +328,8 @@ def test_default_cap_is_per_piece_and_counter_resets(api, monkeypatch):
 
     out = asyncio.run(request(api, same_code))
     assert seen == [3072] * 3
-    assert out["finish_reason"] == "stop" and len(out["tokens"]) == 375
+    assert out["finish_reason"] == "stop" and len(out["tokens"]) == 300
+    assert out["trimmed_tokens"] == 75
 
 
 @pytest.mark.parametrize("crossfade", [False, True])
@@ -359,11 +362,12 @@ def test_final_cut_has_one_stream_ending(api):
 def test_split_and_repeat_are_independent_opt_ins(monkeypatch):
     import runpy
 
-    for setting in ("SENTENCE_SPLIT", "REPEAT_GUARD", "REPEAT_GUARD_TOKENS"):
+    for setting in ("SENTENCE_SPLIT", "REPEAT_GUARD", "REPEAT_GUARD_TOKENS", "REPEAT_KEEP_TOKENS"):
         monkeypatch.delenv(setting, raising=False)
     defaults = runpy.run_path(env.__file__)
     assert defaults["SENTENCE_SPLIT"] is defaults["REPEAT_GUARD"] is False
-    assert defaults["REPEAT_GUARD_TOKENS"] == 250
+    assert defaults["REPEAT_GUARD_TOKENS"] == 1250
+    assert defaults["REPEAT_KEEP_TOKENS"] == 100
     monkeypatch.setenv("REPEAT_GUARD", "true")
     repeat_only = runpy.run_path(env.__file__)
     assert repeat_only["REPEAT_GUARD"] and not repeat_only["SENTENCE_SPLIT"]
@@ -461,3 +465,104 @@ def test_lm_ahead_of_consumer_commits_only_at_audio_eof(api):
         assert len(turn.tokens) == 270 and turn.nsamp == 270 * 480
 
     asyncio.run(check())
+
+
+def enable_repeat(api, monkeypatch):
+    for name in ("SENTENCE_SPLIT", "LENGTH_GUARD", "REPEAT_GUARD"):
+        api[name] = name == "REPEAT_GUARD"
+        monkeypatch.setattr(env, name, api[name])
+
+
+@pytest.mark.parametrize("backend", ["native", "inprocess", "http"])
+@pytest.mark.parametrize("fmt", ["tokens", "sse", "pcm", "wav", "stream_wav"])
+@pytest.mark.parametrize("run", [100, 1007])
+def test_repeat_recovery(api, monkeypatch, caplog, backend, fmt, run):
+    enable_repeat(api, monkeypatch)
+    expected = [7] * 100 + [4] * 100 + [9, 4]
+
+    async def generate(prompt, body):
+        for ids in ([7] * 100 + [4], [4] * 99, [4] * (run - 100), [9, 4]):
+            text = interleave.tokens_to_str(ids)
+            yield speech_tokens.delta(text, ids) if backend == "native" else text, None
+        yield "", "stop"
+
+    async def check():
+        out = await request(api, generate, fmt, backend)
+        if fmt == "tokens":
+            assert out["finish_reason"] == "stop" and out["tokens"] == expected
+            assert out.get("trimmed_tokens", 0) == run - 100
+            assert ("trimmed_tokens" in out) == (run > 100)
+            return
+        if fmt == "wav":
+            with wave.open(io.BytesIO(out)) as w:
+                pcm = w.readframes(w.getnframes())
+        else:
+            chunks = [chunk async for chunk in out]
+            if fmt == "sse":
+                chunks = [base64.b64decode(json.loads(x[6:])["audio"]) for x in chunks[:-2]]
+            if fmt == "stream_wav":
+                chunks = chunks[1:]
+            pcm = b"".join(chunks)
+        assert len(pcm) == len(expected) * 960 and pcm[-2:] != bytes(2)
+
+    with caplog.at_level(logging.INFO):
+        asyncio.run(check())
+    assert f"repeat_cuts=0 trimmed_tokens={run - 100}" in caplog.text
+    assert api["interleave_store"].get("id")[-1].tokens == expected
+
+
+def test_raw_budget_and_trimmed_prompt(api, monkeypatch):
+    monkeypatch.setattr(env, "LENGTH_GUARD", False)
+    monkeypatch.setattr(env, "REPEAT_GUARD", True)
+    seen = []
+
+    async def generate(prompt, body):
+        seen.append(body["max_tokens"])
+        if len(seen) == 1:
+            yield "<|s_1|>" * 160, "stop"
+        else:
+            assert speech_tokens.parse_ids(prompt) == [1] * 100
+            yield "<|s_2|>" * 39, "stop"
+
+    out = asyncio.run(request(api, generate, limit=201))
+    assert seen == [201, 40]
+    assert out["finish_reason"] == "length" and out["trimmed_tokens"] == 60
+    assert not out["interleave"]["stored"]
+
+
+async def timed_playback(api, raw, finish):
+    # Virtual LM clock at 500 codes/s. Consume each PCM chunk immediately and
+    # play at 24 kHz. Only bytes already sent can cover a gap in generation.
+    now = 0.0
+
+    async def generate(prompt, body):
+        nonlocal now
+        for index, code in enumerate(raw, 1):
+            now = index / 500
+            yield speech_tokens.delta(f"<|s_{code}|>", [code]), None
+            await asyncio.sleep(0)
+        yield "", finish
+
+    stream = await request(api, generate, "pcm", key=None, hop=2.)
+    start = None
+    sent = 0
+    margin = float("inf")
+    async for chunk in stream:
+        if start is None:
+            start = now
+        else:
+            margin = min(margin, start + sent / 48000 - now)
+        sent += len(chunk)
+    return sent / 48000, margin
+
+
+@pytest.mark.parametrize("crossfade", [True, False])
+@pytest.mark.parametrize("run", [1007, 1249, 1250])
+def test_repeat_playout_reserve(api, monkeypatch, crossfade, run):
+    enable_repeat(api, monkeypatch)
+    api["STREAM_CROSSFADE"] = crossfade
+    # Earliest observed onset. Model a recovery and an abort at the boundary.
+    raw = [1, 2] * 247 + [3] * run + [4, 5] * 125
+    seconds, margin = asyncio.run(timed_playback(api, raw, "stop"))
+    assert margin > 0
+    assert seconds == (494 + 100 + (250 if run < 1250 else 0)) / 50
