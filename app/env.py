@@ -98,6 +98,8 @@ DEFAULT_NORMALIZER_MODE = os.environ.get('DEFAULT_NORMALIZER_MODE', 'rule')
 # behaviour. CROSSFADE_MS is the blend width (bounded to the context/chunk size).
 STREAM_CROSSFADE = os.environ.get('STREAM_CROSSFADE', 'true').lower() == 'true'
 CROSSFADE_MS = float(os.environ.get('CROSSFADE_MS', '12.0'))
+# Move the blend within existing context to avoid cancellation. Zero keeps the fixed join.
+CROSSFADE_SEARCH_MS = min(100.0, max(0.0, float(os.environ.get('CROSSFADE_SEARCH_MS', '0'))))
 # The served audio is the codec's output as decoded (2026-12-23): no loudness gain, no limiter and
 # no fade-in unless a deployment or a request asks for one. The two knobs below are the
 # post-processing that used to be on by default. On production's model (72 takes per arm,

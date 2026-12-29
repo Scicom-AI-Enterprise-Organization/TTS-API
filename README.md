@@ -131,6 +131,7 @@ Copy [.env_example](.env_example) to `.env` and adjust as needed. See [app/env.p
 | `DEFAULT_NORMALIZER_MODE` | `rule` | Default for the `mode` request field: `rule` (legacy pipeline), `llm`, or `spoken` (rule-based replica of the LLM normalizer, see below) |
 | `STREAM_CROSSFADE` | `true` | Context-primed windows + raised-cosine crossfade at chunk boundaries (removes the boundary click; `false` = legacy hard cut) |
 | `CROSSFADE_MS` | `12.0` | Crossfade blend width in ms |
+| `CROSSFADE_SEARCH_MS` | `0` | Experimental. Match polarity and move the crossfade forward by up to this many ms to reduce cancellation (0–100). Zero keeps the fixed join. |
 | `STREAM_NORMALIZE` | `false` | Off since 2026-12-23: the API serves the codec's output as decoded. `true` loudness-normalizes streamed audio toward `TARGET_RMS_DB` (running per-utterance estimate, tanh limiter above 0.85) |
 | `TARGET_RMS_DB` | `-16.0` | Target active-speech RMS (dBFS) when `STREAM_NORMALIZE` is on |
 | `MAX_GAIN_DB` / `GAIN_SLEW_DB` | `12` / `1` | Gain clamp and max gain change per chunk |
@@ -1002,13 +1003,19 @@ flat run 4 samples, at most 0.02% of a take's samples), level sd is 1.3 dB again
 takes of one text sit 2.7 to 3.6 dB apart (median) against 1.3 dB. No take opened on a click, with
 or without the fade. Set `STREAM_NORMALIZE=true` and `FADE_IN_MS=10` to get the old output back.
 
-Streaming decode quality is near one-shot. The stitcher decodes **growing windows**: the first is
+The stitcher decodes **growing windows**. The first is
 `playback_speed`×50 tokens, then ×`STREAM_CHUNK_GROWTH` per step up to `STREAM_MAX_CHUNK_S`. Every
 window includes `STREAM_PAST_CONTEXT_S` of already-generated past tokens, sliced off after decode,
 which is free unlike future context. Measured streamed-vs-one-shot envelope gap on identical tokens:
 **0.03–0.04 dB median**, worst 0.3–0.5 dB and only on the first window, against 0.25–0.55 dB median
-with the old fixed 1.5 s windows. For offline generation (`stream: false`), `"playback_speed": 10`
-decodes the whole utterance in one window.
+with the old fixed 1.5 s windows. Buffered requests (`stream: false`) use this same stitcher.
+For a one-window comparison, set `"playback_speed": 10` for utterances shorter than ten seconds.
+
+Even when overall levels match, adjacent windows can disagree in phase and cancel out during
+the blend. Set `CROSSFADE_SEARCH_MS=100` to look up to 100 ms ahead for matching waveforms in
+the audio already decoded. The stitcher inverts the incoming window when the best match has
+opposite polarity. It keeps the original join in silence. No extra speech tokens are needed,
+packet lengths stay the same and neither waveform shifts in time. Zero keeps the original blend.
 
 ## Huawei Ascend 910B3 NPU: support & the precision quality gap
 
