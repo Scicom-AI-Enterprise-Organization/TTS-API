@@ -1654,27 +1654,28 @@ async def audio_response(func, response_format, stream, stream_format, extra_hea
     # plugin decodes and pushes (mime audio/pcm, sample_rate {sr}).
     if stream and stream_format == 'sse':
         async def sse_stream():
-            # Keep the normal SSE terminator on backend errors, but never
-            # yield from a generator the client is closing.
-            disconnected = False
             try:
-                async for chunk in func:
-                    audio_b64 = base64.b64encode(chunk).decode('ascii')
-                    evt = json.dumps({'type': 'speech.audio.delta', 'audio': audio_b64})
-                    yield f'data: {evt}\n\n'
-                    await asyncio.sleep(0)
-            except (GeneratorExit, asyncio.CancelledError):
-                disconnected = True
-                await func.aclose()
-                raise
-            finally:
-                if not disconnected:
-                    done = json.dumps({
-                        'type': 'speech.audio.done',
-                        'usage': {'input_tokens': 0, 'output_tokens': 0},
-                    })
-                    yield f'data: {done}\n\n'
-                    yield 'data: [DONE]\n\n'
+                async with contextlib.aclosing(func):
+                    async for chunk in func:
+                        audio_b64 = base64.b64encode(chunk).decode('ascii')
+                        evt = json.dumps({'type': 'speech.audio.delta', 'audio': audio_b64})
+                        yield f'data: {evt}\n\n'
+                        await asyncio.sleep(0)
+            except Exception:
+                # Headers have already been sent. Signal failure in-band without
+                # forwarding backend details or a successful completion marker.
+                error = json.dumps({
+                    'type': 'error',
+                    'error': {'type': 'server_error', 'message': 'Speech generation failed.'},
+                })
+                yield f'data: {error}\n\n'
+                return
+            done = json.dumps({
+                'type': 'speech.audio.done',
+                'usage': {'input_tokens': 0, 'output_tokens': 0},
+            })
+            yield f'data: {done}\n\n'
+            yield 'data: [DONE]\n\n'
         return StreamingResponse(
             sse_stream(),
             media_type='text/event-stream',

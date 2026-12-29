@@ -77,7 +77,8 @@ def api(monkeypatch):
     ctx.update(sr=24000, codebook_size=50, metrics=NS(audio_seconds=lambda s: None),
                TOKEN_RE=speech_tokens.TOKEN_RE, decode_speech_token=decode,
                INTERLEAVE_MAX_TOKENS=1000, TTSRequest=object, Request=object,
-               NormalizerMode=NS(llm="llm"), HTTPException=RuntimeError,
+               NormalizerMode=NS(llm="llm"),
+               HTTPException=lambda **kw: RuntimeError(kw["detail"]),
                StreamingResponse=lambda it, **kw: it, Response=lambda content, **kw: content,
                JSONResponse=lambda data, **kw: data, STREAM_CROSSFADE=True, DEBUG_AUDIO=False,
                FADE_IN_MS=10, interleave_store=interleave.MemoryInterleaveStore(600, 1000, 5))
@@ -256,7 +257,6 @@ def test_done_without_finish_cannot_commit_even_with_split_off(api, fmt):
 
 def test_missing_middle_finish_aborts_split(api):
     seen = []
-    api["HTTPException"] = lambda **kw: RuntimeError(kw["detail"])
     with pytest.raises(RuntimeError, match="finish reason"):
         asyncio.run(request(api, source(seen, ("stop", None)), backend="http"))
     assert len(seen) == 2 and not api["interleave_store"].get("id")
@@ -390,6 +390,26 @@ def test_wav_header_only_does_not_start_lm(api):
         await asyncio.sleep(0)
         await stream.aclose()
         assert not started.is_set()
+        assert not api["interleave_store"].get("id")
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("backend", ["native", "inprocess", "http"])
+def test_second_piece_failure_is_an_sse_error(api, backend):
+    async def check():
+        async def generate(prompt, body):
+            if "Second" in prompt:
+                raise RuntimeError("private backend detail")
+            yield "<|s_7|>" * 120, "stop"
+
+        stream = await request(api, generate, "sse", backend)
+        events = [x async for x in stream]
+        assert "speech.audio.delta" in events[0]
+        assert not any("speech.audio.done" in x or "[DONE]" in x for x in events)
+        error = json.loads(events[-1][6:])
+        assert error["type"] == "error" and error["error"]["message"]
+        assert "private backend detail" not in events[-1]
         assert not api["interleave_store"].get("id")
 
     asyncio.run(check())
