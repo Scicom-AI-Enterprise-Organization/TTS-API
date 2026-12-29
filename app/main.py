@@ -29,6 +29,7 @@ from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
 from app import metrics
 from app.fade import fade_in_pcm16
+from app.crossfade import Crossfade
 from app import lm_inprocess  # LM_BACKEND=inprocess only; imports vllm lazily
 from app import lm_native  # LM_BACKEND=native only; imports torch/flashinfer lazily
 lm_local = lm_native if LM_BACKEND == 'native' else lm_inprocess  # the in-process LM, when there is one
@@ -950,6 +951,12 @@ async def stream_speech(
     set, the prompt already carries the previous turns and the LM reader commits this
     turn's tokens to the store once generation finishes cleanly. `extra_headers` are
     added to every response shape (the X-Interleave-* headers)."""
+    # Reject zero-hop streams before starting a producer. They cannot advance.
+    if not np.isfinite(playback_speed) or playback_speed < 1 / codebook_size:
+        raise HTTPException(status_code=400, detail="playback_speed must cover at least one speech token")
+    if not np.isfinite(playback_overlap_speed) or playback_overlap_speed < 0:
+        raise HTTPException(status_code=400, detail="playback_overlap_speed must be nonnegative")
+
     headers = {
         'accept': 'application/json',
         'Content-Type': 'application/json',
@@ -1257,18 +1264,7 @@ async def stream_speech(
     overlap_chunk = int((overlap / codebook_size) * sr)      # (legacy path only)
     ctx = max(1, overlap)                                     # crossfade needs >=1 token of context
 
-    # crossfade width in samples, bounded so the ramp fits inside the context and
-    # leaves a non-empty chunk core.
-    xf = int(sr * (CROSSFADE_MS / 1000.0))
-    xf = max(2, min(xf, ctx * samples_per_token, (chunk_size * samples_per_token) // 2))
-    half = xf // 2
-
     all_ids = []
-
-    def cos_ramp(n):
-        # raised-cosine 0->1: derivative 0 at both ends, and up + reversed(up) == 1
-        # -> equal-gain crossfade with no slope kink at the ramp edges.
-        return 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, n)))
 
     def snap_to_zero_crossing(y_, margin=256):
         """(legacy path) trim to the nearest zero crossing near the chunk end."""
@@ -1304,11 +1300,12 @@ async def stream_speech(
         neighbours -> splicing two chunks produces a click. Here each chunk is
         decoded with `ctx` tokens of real neighbour context on both sides (whose
         audio only warms the codec edges and is discarded), and adjacent chunk
-        waveforms are blended over `xf` samples so the join is continuous.
+        waveforms are blended over a shared sample range so the join is continuous.
         """
         all_ids.clear()
         text_buf = ""
-        prev_xf = None        # samples held back straddling the last emitted boundary
+        stitch = Crossfade(chunk_size * samples_per_token, ctx * samples_per_token,
+                           int(sr * (CROSSFADE_MS / 1000.0)), int(sr * (CROSSFADE_SEARCH_MS / 1000.0)))
         seg_start = 0                    # token index where the next window begins
         seg_len = chunk_size             # current window length; grows geometrically
         max_seg_tokens = max(chunk_size, int(STREAM_MAX_CHUNK_S * codebook_size))
@@ -1397,7 +1394,7 @@ async def stream_speech(
         past_ctx = max(ctx, int(STREAM_PAST_CONTEXT_S * codebook_size))
 
         async def emit_step(s, e, is_last):
-            nonlocal prev_xf, count
+            nonlocal count
             if is_last:
                 e = len(all_ids)
             ds = max(0, s - past_ctx)
@@ -1429,28 +1426,7 @@ async def stream_speech(
                     all_ids[ds:de],
                     parent=tracing.context_with(chunk_span),
                 )
-                if len(a) == 0:
-                    return None
-                off = ds * samples_per_token
-                bk = s * samples_per_token        # boundary with the previous window
-                be = e * samples_per_token        # boundary with the next window
-                parts = []
-                if s == 0:
-                    emit_lo = 0
-                else:
-                    cx = a[bk - half - off: bk + half - off]
-                    n = min(len(cx), len(prev_xf) if prev_xf is not None else 0)
-                    if n > 0:
-                        r = cos_ramp(n)
-                        parts.append(prev_xf[:n] * (1.0 - r) + cx[:n] * r)
-                    emit_lo = bk + half
-                if is_last:
-                    parts.append(a[emit_lo - off:])
-                    prev_xf = None
-                else:
-                    parts.append(a[emit_lo - off: be - half - off])
-                    prev_xf = a[be - half - off: be + half - off].copy()
-                y = np.concatenate(parts) if len(parts) != 1 else parts[0]
+                y = stitch.push(a, (s - ds) * samples_per_token, (e - ds) * samples_per_token, is_last)
                 if len(y) == 0:
                     return None
                 metrics.audio_seconds(len(y) / sr)
@@ -1499,9 +1475,6 @@ async def stream_speech(
             if b:
                 yield counted(b)
                 await asyncio.sleep(0)
-        elif prev_xf is not None and len(prev_xf):
-            yield counted(to_bytes(prev_xf))
-            await asyncio.sleep(0)
 
         # What this turn actually sounded like, for the next chunk of the same reply.
         # It has to happen here and not at commit time: the tokens are committed when
@@ -1533,7 +1506,7 @@ async def stream_speech(
                 _, y = await decode_counted("".join(buffer))
                 if len(y) == 0:
                     continue
-                y_ = y[to_yield : -overlap_chunk]
+                y_ = y[to_yield : -overlap_chunk or None]
                 y_ = np.clip(y_, -1.0, 1.0)
                 y_ = np.concatenate([leftover, y_]) if len(leftover) else y_
                 trimmed = snap_to_zero_crossing(y_)

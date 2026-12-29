@@ -98,6 +98,8 @@ DEFAULT_NORMALIZER_MODE = os.environ.get('DEFAULT_NORMALIZER_MODE', 'rule')
 # behaviour. CROSSFADE_MS is the blend width (bounded to the context/chunk size).
 STREAM_CROSSFADE = os.environ.get('STREAM_CROSSFADE', 'true').lower() == 'true'
 CROSSFADE_MS = float(os.environ.get('CROSSFADE_MS', '12.0'))
+# Move the blend within existing context to avoid cancellation. Zero keeps the fixed join.
+CROSSFADE_SEARCH_MS = min(100.0, max(0.0, float(os.environ.get('CROSSFADE_SEARCH_MS', '0'))))
 # Streaming loudness normalization (on by default): the LM's sampled speech tokens carry
 # loudness, so utterance level varies run-to-run (measured 3.5-10 dB active-RMS spread on
 # identical text at temp 0.6-0.7) and hot utterances hard-clip at full scale. The
