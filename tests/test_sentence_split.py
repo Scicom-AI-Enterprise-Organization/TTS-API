@@ -62,7 +62,8 @@ def api(monkeypatch):
         monkeypatch.setattr(env, key, value)
     path = Path(__file__).parents[1] / "app/main.py"
     tree = ast.parse(path.read_text())
-    names = {"tts_stream", "stream_speech", "load_interleave", "run_sentences", "audio_response",
+    names = {"normalize_request_text", "_pre_normalize", "_post_normalize", "interleave_context",
+             "tts_stream", "stream_speech", "load_interleave", "run_sentences", "audio_response",
              "time_stretch_pcm16", "prompt_for_log", "speech_tokens_response", "_no_audio"}
     tree.body = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
                  and n.name in names]
@@ -91,7 +92,7 @@ TEXT = "First phrase. Second phrase? Third phrase!"
 
 
 async def request(api, generate, fmt="tokens", backend="native", key="id", text=TEXT,
-                  limit=None, disconnected=None, rate=1.0, hop=1.):
+                  limit=None, disconnected=None, rate=1.0, hop=1., llm=False):
     async def lines(body):
         async for delta, reason in generate(body["prompt"], body):
             choice = dict(text=delta, finish_reason=reason)
@@ -102,8 +103,9 @@ async def request(api, generate, fmt="tokens", backend="native", key="id", text=
         return contextlib.nullcontext(NS(status=200, content=lines(json)))
 
     api.update(LM_BACKEND=backend, lm_local=NS(stream=generate),
-               aiohttp=NS(ClientSession=lambda: contextlib.nullcontext(NS(post=post))),
-               normalize_request_text=AsyncMock(return_value=text))
+               aiohttp=NS(ClientSession=lambda: contextlib.nullcontext(NS(post=post))))
+    if not llm:
+        api["normalize_request_text"] = AsyncMock(return_value=text)
     data = NS(input="Unexpanded", mode="rule", voice="v", model="m", max_tokens=limit or 3072,
               model_fields_set={"max_tokens"} if limit else set(), interleave_id=key,
               max_retain_interleave=5, temperature=.3, repetition_penalty=1.15,
@@ -111,6 +113,9 @@ async def request(api, generate, fmt="tokens", backend="native", key="id", text=
               stream_normalize_carry=True, response_format={"sse": "pcm", "stream_wav": "wav"}.get(fmt, fmt),
               stream_format="sse" if fmt == "sse" else "audio", stream=fmt != "wav",
               speaking_rate=rate, return_prompt=True)
+    if llm:
+        data.input, data.mode = text, api["NormalizerMode"].llm
+        data.normalize_malaysian, data.prompt = True, None
     req = NS(headers={}, is_disconnected=disconnected or AsyncMock(return_value=False))
     return await api["tts_stream"](data, req)
 
@@ -566,3 +571,53 @@ def test_repeat_playout_reserve(api, monkeypatch, crossfade, run):
     seconds, margin = asyncio.run(timed_playback(api, raw, "stop"))
     assert margin > 0
     assert seconds == (494 + 100 + (250 if run < 1250 else 0)) / 50
+
+
+@pytest.mark.parametrize("reject", [False, True], ids=["accepted", "changed-digit"])
+def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
+    """Exercise the real reply check and fallback. Only the two model calls are faked."""
+    from app import llm_normalizer as norm, rules, sentence_split
+    from app.spoken_normalizer import normalize
+
+    raw = "Your full name is NAVIN A/L SURESH, IC 900101-01-1234, phone 019-2222 2222, fee RM5."
+    ic = "nine zero zero one zero one, zero one, one two three four"
+    phone = "zero one nine, two two two two, two two two two"
+    prefix = f"Your full name is Navin anak lelaki Suresh, IC {ic}, phone {phone}, fee "
+    expected = prefix + ("five ringgit." if reject else "five Malaysian ringgit.")
+    reply = (prefix + "five Malaysian ringgit").replace("three four", "three six" if reject else "three four")
+    content = json.dumps({"normalized": reply})
+    response = NS(status=200, text=AsyncMock(return_value=json.dumps(
+        {"choices": [{"message": {"content": content}}]})))
+    session = NS(post=lambda *a, **kw: contextlib.nullcontext(response))
+    monkeypatch.setattr(norm.aiohttp, "ClientSession", lambda **kw: contextlib.nullcontext(session))
+    monkeypatch.setattr(norm, "OPENAI_BASE_URL", "http://normalizer.invalid")
+    monkeypatch.setattr(norm, "OPENAI_MODEL_NAME", "test")
+    for name in ("NormalizerMode", "LLMNormalizerError", "needs_normalization", "ic_words",
+                 "phone_words", "date_words", "plain_capitals", "names_in_capitals",
+                 "sayable_capitals", "parent_words", "voice_spelling", "mail_words", "fallback_language"):
+        api[name] = getattr(norm, name)
+    for name in ("sanitize_markdown", "product_names", "before_replace_mapping", "replace_mapping"):
+        api[name] = getattr(rules, name)
+    api.update(OPENAI_BASE_URL=norm.OPENAI_BASE_URL, OPENAI_MODEL_NAME=norm.OPENAI_MODEL_NAME,
+               LLM_NORMALIZER_SKIP_PLAIN=True, LLM_NORMALIZER_RULE_FIRST=False,
+               llm_normalize=AsyncMock(wraps=norm.llm_normalize), spoken_normalize=normalize,
+               interleave_store=interleave.FileInterleaveStore(str(tmp_path), 600, 1000, 5),
+               SENTENCE_SPLIT=False, REPEAT_GUARD=True, LENGTH_GUARD=True)
+    monkeypatch.setattr(env, "SENTENCE_SPLIT", False)
+    monkeypatch.setattr(env, "REPEAT_GUARD", True)
+    budget_inputs = []
+
+    def budget(text):
+        budget_inputs.append(text)
+        return token_budget(text)
+
+    monkeypatch.setattr(sentence_split, "token_budget", budget)
+    seen = []
+    out = asyncio.run(request(api, source(seen), text=raw, llm=True, hop=.75))
+    api["llm_normalize"].assert_awaited_once_with(
+        prefix + "RM5.", prompt=None, keep=[ic, phone, "anak lelaki"], context=())
+    response.text.assert_awaited_once()
+    assert out["normalized"] == expected
+    assert budget_inputs and set(budget_inputs) == {expected}
+    assert seen == [(interleave.build_prompt([], "v", expected), token_budget(expected))]
+    assert api["interleave_store"].get("id")[-1].text == expected

@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from app.llm_normalizer import (
+from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capitals, date_words, names_in_capitals, sayable_capitals, voice_spelling,
     build_messages,
     parse_normalized,
     llm_normalize,
@@ -559,6 +559,12 @@ class TestLLMNormalize:
         assert run(llm_normalize('emel saya ali@yopmail.com', base_url=fake_server, api_key='k',
                                  model='m')) == 'emel saya ali at yopmel dot com'
 
+    def test_changed_long_number_raises(self, fake_server):
+        FakeOpenAI.reply_content = ('{"normalized": "Nombor akaun anda lima enam kosong lima dua tiga kosong satu '
+                                    'kosong satu lima lima lima enam, betul?"}')
+        with pytest.raises(LLMNormalizerError, match='read-back digits changed'):
+            run(llm_normalize('Nombor akaun anda 560523015556, betul?', base_url=fake_server, api_key='k', model='m'))
+
     def test_english_numbers_for_malay_text_raise(self, fake_server):
         FakeOpenAI.reply_content = '{"normalized": "Okay, one hundred ringgit, betul?"}'
         with pytest.raises(LLMNormalizerError, match='English numbers in Malay text'):
@@ -763,7 +769,7 @@ class TestRejectedReason:
     @pytest.mark.parametrize('text,reply', [
         ('750412105678. Did we get that right?',
          'seven five zero four one two one zero five six seven eight. Did we get that right?'),
-        ('Call 012-3456789 now.', 'Call zero one double two three four five six seven eight nine now.'),
+        ('Call 011-3456789 now.', 'Call zero double one three four five six seven eight nine now.'),
         ('Your IC is 750412-10-5678.', 'Your IC is seven five zero four one two, one zero, five six seven eight.'),
         ('Pay before 2026-07-25.', 'Pay before the twenty-fifth of July twenty twenty-six.'),
         ('About 1000000 people.', 'About one million people.'),
@@ -865,3 +871,289 @@ class TestLive:
         # LLM_NORMALIZER_SKIP_PLAIN still applies with a prompt; this is why that is safe
         out = run(llm_normalize('apa khabar semua?', prompt='normalize this in English'))
         assert out.rstrip('.') == 'apa khabar semua?'
+
+
+class TestIcWords:
+    MS = 'lapan tujuh kosong enam satu kosong, kosong lapan, tiga tujuh lapan empat'
+    EN = 'eight seven zero six one zero, zero eight, three seven eight four'
+
+    @pytest.mark.parametrize('written', ['870610-08-3784', '870610 08 3784', '870610083784'])
+    def test_written_forms(self, written):
+        spans = []
+        assert ic_words(f'Baik, IC {written}, betul ya?', (), spans) == f'Baik, IC {self.MS}, betul ya?'
+        assert spans == [self.MS]
+        assert ic_words(f'Your IC number is {written}, is that right?') == \
+            f'Your IC number is {self.EN}, is that right?'
+
+    def test_language_of_a_bare_ic(self):
+        assert ic_words('IC: 870610-08-3784') == f'IC: {self.EN}'
+        assert ic_words('IC: 870610-08-3784', ['Baik encik, saya semak dulu ya.']) == f'IC: {self.MS}'
+        assert ic_words('Kad pengenalan 870610-08-3784') == f'Kad pengenalan {self.MS}'
+
+    @pytest.mark.parametrize('text', [
+        'Nombor akaun 870610083784, betul?',          # twelve digits, nothing says IC
+        'IC 879910083784, betul?',                    # not a date
+        'IC 870610-08-37845, betul?',                 # thirteen digits
+        'Telefon 012-345 6789',
+        '身份证号码 870610-08-3784',
+        'Serial AB900101-01-1234Z',
+        'See https://example.org/900101-01-1234',
+        'See https://example.org/IC900101011234',
+        'IC 900101-01-1234@example.org',
+        'IC 990231-14-1111',                          # 31 February
+        'No IC needed. Pay RM900101011234.',
+        'Ticket 900101-01-1234',
+        'Nombor akaun anda 900101 01 1234',
+        '',
+    ])
+    def test_left_alone(self, text):
+        assert ic_words(text) == text
+
+    def test_the_label_nearest_to_the_number_counts(self):
+        ic = 'nine zero zero one zero one, zero one, one two three four'
+        assert ic_words('IC: 900101011234. Account: 901212999999.') == f'IC: {ic}. Account: 901212999999.'
+        assert ic_words('IC 900101011234 and my account 910101010101') == f'IC {ic} and my account 910101010101'
+        assert ic_words('Account 123, IC 900101-01-1234') == f'Account 123, IC {ic}'
+
+    def test_glued_label(self):
+        assert ic_words('IC900101011234') == 'IC nine zero zero one zero one, zero one, one two three four'
+
+    def test_dotted_label(self):
+        assert ic_words('I.C. 900101011234') == 'I.C. nine zero zero one zero one, zero one, one two three four'
+
+    def test_leap_day(self):
+        assert ic_words('IC 000229-14-5556').startswith('IC zero zero zero two two nine, one four')
+        assert ic_words('IC 990229-14-5556') == 'IC 990229-14-5556'
+
+    def test_reply_must_keep_every_ic_in_order(self):
+        text = ic_words('IC 900101-01-1234 and 900101-01-1235')
+        a, b = ('nine zero zero one zero one, zero one, one two three ' + w for w in ('four', 'five'))
+        assert rejected_reason(text, f'IC {a} and {b}.') is None
+        assert rejected_reason(text, f'IC {b} and {a}.') == 'read-back digits changed'
+        twice = ic_words('IC 900101-01-1234 or 900101-01-1234')
+        assert rejected_reason(twice, f'IC {a} or {a}') is None
+        assert rejected_reason(twice, f'IC {a}') == 'read-back digits changed'
+
+    def test_two_ics(self):
+        assert ic_words('870610-08-3784 or 870610-08-3784') == f'{self.EN} or {self.EN}'
+
+
+class TestLongNumberChanged:
+    @pytest.mark.parametrize('text, out, reason', [
+        ('Account 8220-0112-8584', 'Account eight two two zero zero one one two eight five eight four', None),
+        ('Account 8220-0112-8584', 'Account eight two two zero zero one one two two eight five eight four',
+         'read-back digits changed'),
+        ('Call 1-300-88-12345', 'Call one three double zero double eight one two three four five', None),
+        ('Call 1-300-88-12345', 'Call one double three zero zero eight eight one two three four five', 'read-back digits changed'),
+        ('Double check 123456789', 'Double check one two three four five six seven eight eight nine', 'read-back digits changed'),
+        ('Call 0123-456 789 now', 'Call zero one two three four five six seven eight eight nine now', 'read-back digits changed'),
+        ('Call 0123-456 789 now', 'Call zero one two three four five six seven eight nine now', None),
+        ('Call 123456789 now', 'Call one two three four five six seven eight nine, nine now', 'read-back digits changed'),
+        ('Call 123456789 now', 'Call one, one two three four five six seven eight nine now', 'read-back digits changed'),
+        ('Call 123456789, 3 times', 'Call one two three four five six seven eight nine, three times', None),
+        ('Call 012-345 6789', 'Call zero one two three four five six seven eight nine', None),
+        ('Order 1-000000000', 'Order one dash zero zero zero zero zero zero zero zero zero', None),
+        ('Call 123456789', 'Call one two three four five six seven eight nine nine', 'read-back digits changed'),
+        ('Pay RM10, call 123456789', 'Pay ten ringgit, call one two three four five six seven eight eight nine',
+         'read-back digits changed'),
+        ('Unit 3, call 123456789', 'Unit three, call one two three four five six seven eight nine', None),
+        ('Item 3, 123456789', 'Item three, one two three four five six seven eight nine', None),
+        ('Tiket 136137-960', 'Tiket satu tiga enam satu tiga tujuh tanda sempang sembilan enam kosong', None),
+        ('Your PIN is 1234567', 'Your PIN is one two three four five six seven', None),
+    ])
+    def test_reason(self, text, out, reason):
+        assert rejected_reason(text, out) == reason
+
+
+class TestPhoneWords:
+    @pytest.mark.parametrize('text, out', [
+        ('Call 019-2222 2222.', 'Call zero one nine, two two two two, two two two two.'),
+        ('Sila telefon 011-3333 3338 selepas makan.',
+         'Sila telefon kosong satu satu, tiga tiga tiga tiga, tiga tiga tiga lapan selepas makan.'),
+        ('Call 012-3456789 now', 'Call zero one two, three four five, six seven eight nine now'),
+        ('Call 082-123 456.', 'Call zero eight two, one two three, four five six.'),
+        ('Call 03 8888 8008.', 'Call zero three, eight eight eight eight, eight zero zero eight.'),
+        ('Call +60 12-345 6789', 'Call plus six zero, one two, three four five, six seven eight nine'),
+        ('Sila hubungi +6012-345 6789 hari ini.',
+         'Sila hubungi tambah enam kosong, satu dua, tiga empat lima, enam tujuh lapan sembilan hari ini.'),
+        ('Tel:019-2222 2222', 'Tel:zero one nine, two two two two, two two two two'),
+        ('Call 1300-88-1234 now', 'Call one three zero zero, eight eight, one two three four now'),
+        ('Your phone number is 0192222222, ok?', 'Your phone number is zero one nine, two two two, two two two two, ok?'),
+    ])
+    def test_spelled_in_groups(self, text, out):
+        spans = []
+        assert phone_words(text, (), spans) == out
+        assert len(spans) == 1 and spans[0] in out
+
+    @pytest.mark.parametrize('text', [
+        'Nombor akaun 0192222222, betul?', 'Your number is 0192222222', 'Open from 0900-1700', 'Due 03-04-2027',
+        'Call 012-345 67890', 'Mail 012-3456789@example.org', 'See https://example.org/012-3456789',
+        'Serial AB012-3456789', 'Pay RM012-3456789', '电话 012-345 6789', 'IC 900101-01-1234', 'Ref 0123-4567-89', '',
+        'At 10:012-345 6789', 'https://example.org:012-345 6789/x',
+    ])
+    def test_left_alone(self, text):
+        assert phone_words(text) == text
+
+    def test_reply_must_keep_it(self):
+        spans = []
+        text = phone_words('Call 019-2222 2222.', (), spans)
+        assert rejected_reason(text, text, keep=spans) is None
+        assert rejected_reason(text, text.replace('nine, two', 'nine, two two'), keep=spans)
+
+
+class TestPlainCapitals:
+    @pytest.mark.parametrize('text, out', [
+        ('Reset your WIFI PASSWORD now.', 'Reset your wifi password now.'),
+        ('PLEASE RESTART THE ROUTER', 'Please restart the router'),
+        ('Your KWSP ACCOUNT', 'Your KWSP account'),
+        ('Tekan SAHKAN untuk TERUSKAN.', 'Tekan sahkan untuk teruskan.'),
+        ('BAYARAN ANDA GAGAL', 'Bayaran anda gagal'),
+    ])
+    def test_ordinary_words(self, text, out):
+        assert plain_capitals(text) == out
+
+    @pytest.mark.parametrize('text', [
+        'Your OTP, TAC and LHDN letter', 'Nama SURESH A/L KUMAR', 'Code SAVE-10', 'File HOME.txt', 'Order OPEN123',
+        'The SIM and the PIN', 'https://example.org/HELP', '5G Roam MAX', 'the WHO and the IT team', 'Password', '',
+    ])
+    def test_left_alone(self, text):
+        assert plain_capitals(text) == text
+
+
+class TestDateWords:
+    @pytest.mark.parametrize('text, out', [
+        ('Is your slot on 03/04/2027 at 9 am?', 'Is your slot on the 3rd of April 2027 at 9 am?'),
+        ('Adakah slot anda pada 03/04/2027 jam 9 pagi?', 'Adakah slot anda pada 3 April 2027 jam 9 pagi?'),
+        ('Due 31-12-2026.', 'Due the 31st of December 2026.'),
+        ('The 03/04/2027 visit is booked.', 'The 3rd of April 2027 visit is booked.'),
+        ('Your order arrives on 03/04/2027.', 'Your order arrives on the 3rd of April 2027.'),
+        ('Pay the invoice 03/04/2027 latest.', 'Pay the invoice the 3rd of April 2027 latest.'),
+        ('We refunded RM0.05 on Monday', 'We refunded 5 sen on Monday'),
+        ('Kami pulangkan RM0.50 semalam', 'Kami pulangkan 50 sen semalam'),
+    ])
+    def test_spoken(self, text, out):
+        assert date_words(text) == out
+
+    @pytest.mark.parametrize('text', [
+        'Code 13/14/2027', 'On 31/02/2027', 'RM10.05', 'RM0.00', 'RM0.055', 'https://example.org/03/04/2027',
+        'https://example.org?03/04/2027',
+        'Ticket 03-04-2027 was closed.', 'My reference is 08/12/2026.', 'Nombor rujukan anda 08/12/2026', 'Ticket no. 03/04/2027',
+        'Nombor invois 03/04/2027', 'Order number 03/04/2027', 'https://example.org/?value=RM0.03', 'https://example.com/pay/RM0.05', 'SKU-RM0.05A', 'v1.03-04-2027',
+        '日期 03/04/2027', ''])
+    def test_left_alone(self, text):
+        assert date_words(text) == text
+
+
+class TestRuleOrder:
+    @pytest.mark.parametrize('text, out', [
+        ('Phone 019-2222 2222 RM0.50 per call.', 'Phone zero one nine, two two two two, two two two two 50 sen per call.'),
+        ('Please confirm 019-2222 2222 03/04/2027.', 'Please confirm zero one nine, two two two two, two two two two the 3rd of April 2027.'),
+        ('Your appointment is at 10:30 03/04/2027.', 'Your appointment is at 10:30 the 3rd of April 2027.'),
+        ('Contact 03/04/2027 019-2222 2222', 'Contact the 3rd of April 2027 zero one nine, two two two two, two two two two'),
+    ])
+    def test_phone_before_price_and_date(self, text, out):
+        assert date_words(phone_words(ic_words(text))) == out
+
+    @pytest.mark.parametrize('text', ['My phone number is 03 12-12-2027.', 'Sila hubungi 012 3-12-2027.'])
+    def test_a_phones_tail_is_not_a_date(self, text):
+        assert not any(w in date_words(phone_words(ic_words(text))) for w in ('December', 'Disember'))
+
+
+class TestNamesInCapitals:
+    @pytest.mark.parametrize('text, out', [
+        ('Your full name is NAVIN A/L SURESH.', 'Your full name is Navin A/L Suresh.'),
+        ('Nama encik AHMAD BIN ALI?', 'Nama encik Ahmad bin Ali?'),
+        ('Nama: NG WEI MING', 'Nama: Ng Wei Ming'),
+        ('Account name TNB SDN BHD', 'Account name TNB SDN BHD'),
+        ('Check the ASEAN SUMMIT page', 'Check the ASEAN SUMMIT page'),
+        ('Encik, OTP dan TAC', 'Encik, OTP dan TAC'),
+        ('Check A/P LEDGER', 'Check A/P LEDGER'),
+        ('Name: IMEI ICCID', 'Name: IMEI ICCID'),
+        ('Nama anda, kod ABADE XUQIA.', 'Nama anda, kod ABADE XUQIA.'),
+        ('Puan, OTP ABADE XUQIA.', 'Puan, OTP ABADE XUQIA.'),
+        ('Nama: OTP ABADE', 'Nama: OTP ABADE'),
+        ('Encik RAMESH datang semalam.', 'Encik Ramesh datang semalam.'),
+        ('Encik OTP123, SOCSO encik LHDN', 'Encik OTP123, SOCSO encik LHDN'),
+        ('', ''),
+    ])
+    def test_names_only(self, text, out):
+        assert names_in_capitals(text) == out
+
+
+class TestSayableCapitals:
+    @pytest.mark.parametrize('text, out', [
+        ('SURESH will meet the installer.', 'Suresh will meet the installer.'),
+        ('Hantar kepada RAMESH dan FARIDAH di lobi', 'Hantar kepada Ramesh dan Faridah di lobi'),
+        ('Your SOCSO and PTPTN and KWSP', 'Your SOCSO and PTPTN and KWSP'),
+        ('An ASEAN event', 'An ASEAN event'),
+        ('The code is ABADE now', 'The code is ABADE now'),
+        ('ICCID on the card', 'ICCID on the card'),
+        ('Your OTP is ABEKU.', 'Your OTP is ABEKU.'),
+        ('Your password is AEIOU.', 'Your password is AEIOU.'),
+        ('Enter TAC AEBEK now.', 'Enter TAC AEBEK now.'),
+        ('Your Wi-Fi key is UUEII.', 'Your Wi-Fi key is UUEII.'),
+        ('Kod pengesahan untuk encik ialah ABEKU.', 'Kod pengesahan untuk encik ialah ABEKU.'),
+        ('Your OTP for Mr Tan is ABEKU.', 'Your OTP for Mr Tan is ABEKU.'),
+        ('The password for the account holder is AEIOU.', 'The password for the account holder is AEIOU.'),
+        ('Your login name is USERX.', 'Your login name is USERX.'),
+        ('OTP anda ABEKU, nama pemilik SURESH.', 'OTP anda ABEKU, nama pemilik Suresh.'),
+        ('The OTP is ABEKU and the name is SURESH.', 'The OTP is ABEKU and the name is Suresh.'),
+        ('Sila serahkan kunci kepada SURESH.', 'Sila serahkan kunci kepada Suresh.'),
+        ('Open www.example.com/SURESH or SURESH@example.com', 'Open www.example.com/SURESH or SURESH@example.com'),
+        ('', ''),
+    ])
+    def test_names_only(self, text, out):
+        assert sayable_capitals(text) == out
+
+
+class TestVoiceSpelling:
+    @pytest.mark.parametrize('text, out', [
+        ('the UNI five G Roam pass', 'the UNI five G, Roam pass'),
+        ('pas lima G Roam ini', 'pas lima G, Roam ini'),
+        ('mail at example dot org.', 'mail at example dot o r g.'),
+        ('at nine zero five a m', 'at nine zero five A M'),
+        ('at nine a.m. today', 'at nine A M today'),
+        ('w w w dot example dot com', 'triple w dot example dot com'),
+        ('double u double u double u dot example', 'triple w dot example'),
+        ('Five G Roam is on.', 'Five G, Roam is on.'),
+        ('Masukkan REF dahulu', 'Masukkan R E F dahulu'),
+    ])
+    def test_spelled(self, text, out):
+        assert voice_spelling(text) == out
+
+    @pytest.mark.parametrize('text', ['an organ, dot organic', 'you are one a member', 'five G is fast', 'eleven p m', 'REFUND',
+                                      'A triple win for our customers.', 'Which one am I paying for?',
+                                      'At the canteen am I allowed to pay?', 'Use REF123 and REF_2.', 'triple warranty', 'double up double up',
+                                      '请浏览 w w w dot example dot org', ''])
+    def test_left_alone(self, text):
+        assert voice_spelling(text) == text
+
+
+class TestParentWords:
+    @pytest.mark.parametrize('text, out', [
+        ('Nama ARUN A/L KUMAR, betul?', 'Nama ARUN anak lelaki KUMAR, betul?'),
+        ('The name is Ali A/L K. Raj', 'The name is Ali anak lelaki K. Raj'),
+        ('Check A/P Balance', 'Check A/P Balance'),
+        ('Paid A/P Invoice', 'Paid A/P Invoice'),
+        ('Check a/p Balance', 'Check a/p Balance'),
+        ('My name is Kim. Check A/P Balance', 'My name is Kim. Check A/P Balance'),
+        ('My name is Kim. Send Monthly A/P Files', 'My name is Kim. Send Monthly A/P Files'),
+        ('Mr. Ali A/L K. Raj', 'Mr. Ali anak lelaki K. Raj'),
+        ('Name: S. Ravi A/L K. Raj', 'Name: S. Ravi anak lelaki K. Raj'),
+        ('Please Review A/P Report', 'Please Review A/P Report'),
+        ('Sila Semak D/O Esok', 'Sila Semak D/O Esok'),
+        ('Terima kasih, Subramaniam a/l Krishnan.', 'Terima kasih, Subramaniam anak lelaki Krishnan.'),
+        ('The name is Kavitha A/P Rajendran, right?', 'The name is Kavitha anak perempuan Rajendran, right?'),
+        ('S. Kumar a/l Raju', 'S. Kumar anak lelaki Raju'),
+        ('Dinesh s/o Raj', 'Dinesh son of Raj'),
+        ('Check the A/P Ledger', 'Check the A/P Ledger'),
+        ('Settle a/p today', 'Settle a/p today'),
+        ('', ''),
+    ])
+    def test_names_only(self, text, out):
+        assert parent_words(text) == out
+
+    def test_span_for_the_reply_check(self):
+        spans = []
+        parent_words('Kavitha a/p Rajendran', spans)
+        assert spans == ['anak perempuan']
