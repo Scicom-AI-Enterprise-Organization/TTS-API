@@ -413,3 +413,51 @@ def test_second_piece_failure_is_an_sse_error(api, backend):
         assert not api["interleave_store"].get("id")
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("backend", ["native", "http"])
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_decoder_failure_does_not_store_lm_output(api, backend, split, fail_at):
+    api["SENTENCE_SPLIT"] = split
+    seen = []
+    decode = api["decode_speech_token"]
+    calls = 0
+
+    async def fail_decode(ids, parent=None):
+        nonlocal calls
+        calls += 1
+        if calls == fail_at:
+            raise RuntimeError("decoder failed")
+        return await decode(ids, parent)
+
+    api["decode_speech_token"] = fail_decode
+
+    async def check():
+        stream = await request(api, source(seen), "pcm", backend)
+        with pytest.raises(RuntimeError, match="decoder failed"):
+            async for _ in stream:
+                pass
+        assert len(seen) == (3 if split else 1)
+        assert not api["interleave_store"].get("id")
+
+    asyncio.run(check())
+
+
+def test_lm_ahead_of_consumer_commits_only_at_audio_eof(api):
+    async def check():
+        store = api["interleave_store"]
+        seen = []
+        stream = await request(api, source(seen), "pcm")
+        assert await anext(stream)
+        assert len(seen) == 3 and not store.get("id")
+        await stream.aclose()
+        assert not store.get("id")
+
+        stream = await request(api, source([]), "pcm")
+        async for chunk in stream:
+            assert chunk and not store.get("id")
+        turn, = store.get("id")
+        assert len(turn.tokens) == 270 and turn.nsamp == 270 * 480
+
+    asyncio.run(check())

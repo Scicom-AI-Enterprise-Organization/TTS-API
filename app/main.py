@@ -1063,10 +1063,11 @@ async def stream_speech(
 
     queue = asyncio.Queue()
     length_cut = False
-    stored = False
+    pending_ids = None
+    pending_loudness = None
 
     async def generate_audio_stream():
-        nonlocal length_cut, stored
+        nonlocal length_cut, pending_ids
         # The consumer blocks on `queue` until it sees a terminator, so EVERY exit path
         # of this producer must leave one behind -- including cancellation and unexpected
         # exceptions. A missing terminator strands the consumer forever, which under load
@@ -1283,18 +1284,9 @@ async def stream_speech(
             })
             if interleave is not None:
                 if lm_done and finish_reason == 'stop':
-                    # Synchronous and *before* the terminator below: the stitcher cannot
-                    # finish the response until it sees None, so by the time the client
-                    # has chunk N, chunk N is in the store for chunk N+1 -- whichever
-                    # worker that one lands on.
-                    ids = [int(m) for m in TOKEN_RE.findall(''.join(lm_text))]
-                    turns = interleave.commit(ids)
-                    if turns is not None:
-                        stored = True
-                        logging.info(
-                            f'interleave {interleave.key}: +{len(ids)} tokens -> '
-                            f'{len(turns)} turns / {total_tokens(turns)} tokens retained'
-                        )
+                    # The LM can finish before even the first decode. Stage the
+                    # turn until the audio consumer reaches a successful EOF.
+                    pending_ids = speech_tokens.parse_ids(''.join(lm_text))
                 else:
                     logging.info(
                         f'interleave {interleave.key}: turn not stored '
@@ -1349,6 +1341,7 @@ async def stream_speech(
         audio only warms the codec edges and is discarded), and adjacent chunk
         waveforms are blended over a shared sample range so the join is continuous.
         """
+        nonlocal pending_loudness
         all_ids.clear()
         text_buf = ""
         stitch = Crossfade(chunk_size * samples_per_token, ctx * samples_per_token,
@@ -1523,12 +1516,8 @@ async def stream_speech(
                 yield counted(b)
                 await asyncio.sleep(0)
 
-        # What this turn actually sounded like, for the next chunk of the same reply.
-        # It has to happen here and not at commit time: the tokens are committed when
-        # the LM finishes, which is before most of the audio exists. `update_loudness`
-        # is a no-op when the turn has already aged out of the history.
-        if stream_normalize and stream_normalize_carry and stored and own_n:
-            interleave.update_loudness(own_sq, own_n, own_peak)
+        if stream_normalize and stream_normalize_carry and pending_ids and own_n:
+            pending_loudness = (own_sq, own_n, own_peak)
 
     async def audio_stream_legacy():
         buffer = []
@@ -1605,8 +1594,21 @@ async def stream_speech(
             stream_ctx = tracing.context_with(stream_span)
             producer_task = asyncio.create_task(generate_audio_stream())
             try:
+                emitted = False
                 async for chunk in gen:
+                    emitted = emitted or bool(chunk)
                     yield chunk
+                # Only normal exhaustion after decoding, stretching and fading
+                # reaches here. A consumer closing at a yield skips the commit.
+                if emitted and pending_ids:
+                    turns = interleave.commit(pending_ids)
+                    if turns is not None:
+                        if pending_loudness:
+                            interleave.update_loudness(*pending_loudness)
+                        logging.info(
+                            f'interleave {interleave.key}: +{len(pending_ids)} tokens -> '
+                            f'{len(turns)} turns / {total_tokens(turns)} tokens retained'
+                        )
             except Exception as e:
                 tracing.record_exception(stream_span, e)
                 raise
