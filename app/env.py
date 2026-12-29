@@ -23,6 +23,7 @@ MODEL_NAME = os.environ.get('MODEL_NAME', 'TTS-model')
 #   native     this process runs the LM on its own engine (app/lm_native/: torch + FlashInfer, continuous
 #              batching, CUDA graphs, vLLM's sampling), no vLLM at all: the LM and the codec on one card in
 #              one process. ⚠ ONE uvicorn worker, as for inprocess.
+LM_PENALTY_SKIP_STOP = os.environ.get('LM_PENALTY_SKIP_STOP', 'false').strip().lower() == 'true'
 LM_BACKEND = os.environ.get('LM_BACKEND', 'http').strip().lower()
 if LM_BACKEND not in ('http', 'inprocess', 'native'):
     raise ValueError(f"LM_BACKEND must be 'http', 'inprocess' or 'native', got {LM_BACKEND!r}")

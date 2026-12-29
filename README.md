@@ -49,6 +49,7 @@ Copy [.env_example](.env_example) to `.env` and adjust as needed. See [app/env.p
 | `TTS_API` | `http://tts-engine:9093` | vLLM backend URL |
 | `TTS_API_KEY` | ` ` | Bearer token sent to the vLLM backend when set |
 | `LM_BACKEND` | `http` | Where speech tokens come from: `http` = the vLLM server at `TTS_API`; `inprocess` = load the LM inside this process (evaluation). See [LM backend](#4-lm-backend-external-vllm-or-in-process) |
+| `LM_PENALTY_SKIP_STOP` | `false` | Exempt checkpoint stop tokens from the repetition penalty, including turn boundaries in history. Set on the native LM process (the core in fused serving). In-process vLLM 0.31 uses a custom processor and selects model runner V1 when unset. An explicit V2 setting is incompatible. External HTTP servers control their own sampling. |
 | `MODEL_NAME` | `TTS-model` | Model identifier |
 | `DEVICE` | ` ` (auto) | Codec decode device: empty = cuda→npu→cpu autodetect, or force `npu`/`cpu` |
 | `DEFAULT_SPEAKER` | see [app/env.py](app/env.py) | Default voice |

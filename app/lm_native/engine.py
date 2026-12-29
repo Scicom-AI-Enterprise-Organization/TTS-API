@@ -40,6 +40,7 @@ import flashinfer
 import numpy as np
 import torch
 
+from app.env import LM_PENALTY_SKIP_STOP
 from app.lm_native.model import Qwen3
 from app.speech_tokens import delta
 
@@ -117,6 +118,17 @@ class Pending:
     seqs: list[Seq]
 
 
+def _penalizable_tokens(eos, vocab, device):
+    """A device lookup for prompt and sampled IDs, initialized before graph capture."""
+    if not LM_PENALTY_SKIP_STOP:
+        return None
+    if not eos or any(not isinstance(i, int) or not 0 <= i < vocab for i in eos):
+        raise ValueError("LM_PENALTY_SKIP_STOP requires valid checkpoint EOS token IDs")
+    mask = torch.ones(vocab, dtype=torch.bool, device=device)
+    mask[list(eos)] = False
+    return mask
+
+
 class Engine:
     def __init__(self, model_path: str, tokenizer, *, device='cuda', max_seqs=128, kv_gb=16.0, page_size=16,
                  max_model_len=8192, prefill_budget=8192, cuda_graph=True):
@@ -156,6 +168,7 @@ class Engine:
         R, dev = max_seqs + 1, self.device            # row max_seqs = scratch row of padding rows
         self.scratch = max_seqs
         self.penalty = torch.zeros(R, m.vocab, dtype=torch.bool, device=dev)
+        self.penalizable = _penalizable_tokens(self.eos, m.vocab, dev)
         self.cur_tok = torch.zeros(R, dtype=torch.int64, device=dev)
         self.rep_t = torch.ones(R, dtype=torch.float32, device=dev)
         self.temp_t = torch.ones(R, dtype=torch.float32, device=dev)
@@ -270,7 +283,11 @@ class Engine:
             # on the engine stream, so they land before this sequence's first step reads them
             self.block_table[r, :need] = self.pin.to(s.pages, torch.int32, self.device)
             self.penalty[r].zero_()
-            self.penalty[r].index_fill_(0, self.pin.to(s.prompt, torch.int64, self.device), True)
+            # Keep the full prompt for attention, including earlier turn boundaries.
+            ids = self.pin.to(s.prompt, torch.int64, self.device)
+            self.penalty[r].index_fill_(0, ids, True)
+            if self.penalizable is not None:
+                self.penalty[r].logical_and_(self.penalizable)
             self.rep_t[r] = s.repetition_penalty
             self.temp_t[r] = s.temperature
             self.running.append(s)
@@ -549,7 +566,9 @@ class Engine:
         probs = (l / torch.where(greedy, torch.ones_like(temp), temp)[:, None]).softmax(-1)
         tok = probs.div_(torch.empty_like(probs).exponential_()).argmax(-1)
         tok = torch.where(greedy, l.argmax(-1), tok)
-        self.penalty.index_put_((rows, tok), self.true_)
+        # EOS can still have one decode step in flight before the CPU retires it.
+        mark = self.true_ if self.penalizable is None else self.penalizable.index_select(0, tok)
+        self.penalty.index_put_((rows, tok), mark)
         self.cur_tok.index_copy_(0, rows, tok)
         return tok
 

@@ -18,10 +18,12 @@ Two rules keep it the same LM as production:
 import asyncio
 import json
 import logging
+import math
+import os
 import uuid
 
 from app.env import (LM_DTYPE, LM_ENFORCE_EAGER, LM_GPU_MEMORY_UTILIZATION, LM_HF_OVERRIDES,
-                     LM_MAX_MODEL_LEN, LM_MAX_NUM_SEQS, LM_MODEL, LM_TENSOR_PARALLEL_SIZE)
+                     LM_MAX_MODEL_LEN, LM_MAX_NUM_SEQS, LM_MODEL, LM_PENALTY_SKIP_STOP, LM_TENSOR_PARALLEL_SIZE)
 
 _engine = None
 _lock = None
@@ -37,8 +39,15 @@ async def get_engine():
         _lock = asyncio.Lock()
     async with _lock:
         if _engine is None:
+            options = {}
+            if LM_PENALTY_SKIP_STOP:
+                # vLLM 0.31 uses different processor interfaces in its two runners.
+                if os.environ.setdefault("VLLM_USE_V2_MODEL_RUNNER", "0") != "0":
+                    raise ValueError("LM_PENALTY_SKIP_STOP requires VLLM_USE_V2_MODEL_RUNNER=0")
+                options["logits_processors"] = ["app.lm_stop_penalty:StopExemptPenalty"]
             from vllm import AsyncEngineArgs, AsyncLLMEngine
             args = AsyncEngineArgs(
+                **options,
                 model=LM_MODEL, dtype=LM_DTYPE, max_model_len=LM_MAX_MODEL_LEN,
                 tensor_parallel_size=LM_TENSOR_PARALLEL_SIZE,
                 gpu_memory_utilization=LM_GPU_MEMORY_UTILIZATION,
@@ -54,10 +63,17 @@ async def get_engine():
 
 
 def sampling_params(body):
-    """The HTTP body's sampling fields as vLLM SamplingParams, and nothing more."""
+    """Use the built-in penalty unless the worker processor owns it."""
     from vllm import SamplingParams
-    return SamplingParams(temperature=float(body['temperature']),
-                          repetition_penalty=float(body['repetition_penalty']),
+    penalty = float(body['repetition_penalty'])
+    options = {}
+    if LM_PENALTY_SKIP_STOP:
+        if not math.isfinite(penalty) or penalty <= 0:
+            raise ValueError("repetition_penalty must be finite and positive")
+        options["extra_args"] = {"speech_repetition_penalty": penalty}
+        penalty = 1.0  # never apply the built-in penalty on top of the processor
+    return SamplingParams(**options, temperature=float(body['temperature']),
+                          repetition_penalty=penalty,
                           max_tokens=int(body['max_tokens']))
 
 
