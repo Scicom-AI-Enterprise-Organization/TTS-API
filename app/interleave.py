@@ -120,6 +120,12 @@ FALLBACK_MIN_TOKENS = 10
 FALLBACK_MAX_TOKENS = TOKENS_PER_SECOND
 
 
+def fallback_hold_tokens(text: str) -> int:
+    """Minimum generation to trust when prompting with history."""
+    words = max(1, len(text.split()))
+    return int(min(FALLBACK_MAX_TOKENS, max(FALLBACK_MIN_TOKENS, FALLBACK_TOKENS_PER_WORD * words)))
+
+
 @dataclass
 class Turn:
     """One finished utterance: the normalized text that was prompted and the speech
@@ -572,8 +578,7 @@ class RequestInterleave:
         (see FALLBACK_TOKENS_PER_WORD). 0 when there is no history in the prompt."""
         if not self.turns:
             return 0
-        words = max(1, len(self.text.split()))
-        return int(min(FALLBACK_MAX_TOKENS, max(FALLBACK_MIN_TOKENS, FALLBACK_TOKENS_PER_WORD * words)))
+        return fallback_hold_tokens(self.text)
 
     def plain_prompt(self) -> str:
         """This request without any history -- what it would have been with no id."""

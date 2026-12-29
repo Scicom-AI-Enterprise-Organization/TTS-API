@@ -30,6 +30,7 @@ from app import tracing
 from app import metrics
 from app.fade import fade_in_pcm16
 from app.length_guard import fade_on_cut, token_budget
+from app.sentence_split import SentencePlan, split_sentences
 from app.crossfade import Crossfade
 from app import lm_inprocess  # LM_BACKEND=inprocess only; imports vllm lazily
 from app import lm_native  # LM_BACKEND=native only; imports torch/flashinfer lazily
@@ -930,6 +931,34 @@ async def time_stretch_pcm16(gen, rate, sr):
     if tail:
         yield tail
 
+async def run_sentences(plan, body, headers, request, emit):
+    """Reuse one HTTP connection pool for the request, or the local LM directly."""
+    local = LM_BACKEND in ('native', 'inprocess')
+    session_context = contextlib.nullcontext() if local else aiohttp.ClientSession()
+    async with session_context as session:
+        def open_stream(prompt, limit):
+            params = {**body, 'prompt': prompt, 'max_tokens': limit, 'stream': True}
+            if local:
+                return lm_local.stream(prompt, params)
+            return speech_tokens.http_deltas(session.post, TTS_API, headers, params)
+
+        next_check = 0.0
+
+        async def disconnected(force=False):
+            nonlocal next_check
+            now = time.monotonic()
+            if request is None or (not force and now < next_check):
+                return False
+            next_check = now + DISCONNECT_POLL_S
+            return await request.is_disconnected()
+
+        try:
+            return await plan.run(open_stream, emit, disconnected)
+        finally:
+            logging.info('Speech guards length_cuts=%d repeat_cuts=%d',
+                         plan.length_cuts, plan.repeat_cuts)
+
+
 async def stream_speech(
     prompt,
     model,
@@ -948,6 +977,7 @@ async def stream_speech(
     interleave=None,
     extra_headers=None,
     guard_length=False,
+    sentences=None,
 ):
     """`interleave` is the request's RequestInterleave (app/interleave.py) or None: when
     set, the prompt already carries the previous turns and the LM reader commits this
@@ -1035,9 +1065,10 @@ async def stream_speech(
 
     queue = asyncio.Queue()
     length_cut = False
+    stored = False
 
     async def generate_audio_stream():
-        nonlocal length_cut
+        nonlocal length_cut, stored
         # The consumer blocks on `queue` until it sees a terminator, so EVERY exit path
         # of this producer must leave one behind -- including cancellation and unexpected
         # exceptions. A missing terminator strands the consumer forever, which under load
@@ -1137,6 +1168,16 @@ async def stream_speech(
                         held = []
                         released = True
 
+            if sentences is not None:
+                # The per-piece fallback is inside the plan. All pieces feed the
+                # same queue and only the whole reply reaches the commit below.
+                released = True
+                t_headers = tracing.now_ns()
+
+                finish_reason = await run_sentences(sentences, json_data, headers, request, take)
+                lm_done = True
+                return
+
             while True:
                 held = []                   # deltas withheld from the stitcher so far
                 held_tokens = 0
@@ -1235,14 +1276,15 @@ async def stream_speech(
             queue.put_nowait({'error': str(e)})
         finally:
             # Publish the final attempt's status before the consumer sees EOF.
-            length_cut = guard_length and finish_reason == 'length'
-            if length_cut:
-                logging.warning('Speech hit generation limit (%d tokens)', max_tokens)
+            length_cut = (sentences.final_cut if sentences is not None
+                          else guard_length and finish_reason == 'length')
+            if length_cut and sentences is None:
+                logging.warning('Speech guards length_cuts=1 repeat_cuts=0 max_tokens=%d', max_tokens)
             tracing.end_span(lm_span, attrs={
                 'lm.deltas': n_deltas, 'lm.finish_reason': finish_reason or '',
             })
             if interleave is not None:
-                if lm_done and finish_reason != 'length':
+                if lm_done and finish_reason == 'stop':
                     # Synchronous and *before* the terminator below: the stitcher cannot
                     # finish the response until it sees None, so by the time the client
                     # has chunk N, chunk N is in the store for chunk N+1 -- whichever
@@ -1250,6 +1292,7 @@ async def stream_speech(
                     ids = [int(m) for m in TOKEN_RE.findall(''.join(lm_text))]
                     turns = interleave.commit(ids)
                     if turns is not None:
+                        stored = True
                         logging.info(
                             f'interleave {interleave.key}: +{len(ids)} tokens -> '
                             f'{len(turns)} turns / {total_tokens(turns)} tokens retained'
@@ -1488,7 +1531,7 @@ async def stream_speech(
         # It has to happen here and not at commit time: the tokens are committed when
         # the LM finishes, which is before most of the audio exists. `update_loudness`
         # is a no-op when the turn has already aged out of the history.
-        if stream_normalize and stream_normalize_carry and interleave is not None and own_n and not length_cut:
+        if stream_normalize and stream_normalize_carry and stored and own_n:
             interleave.update_loudness(own_sq, own_n, own_peak)
 
     async def audio_stream_legacy():
@@ -1586,7 +1629,7 @@ async def stream_speech(
         # Last stage before transport, so it shapes exactly the first samples a caller hears
         # whatever came before (crossfade, loudness gain, time stretch). See app/fade.py.
         stitched = fade_in_pcm16(stitched, int(round(FADE_IN_MS * sr / 1000)))
-    if guard_length:
+    if guard_length or sentences is not None:
         # After time stretch so the fade is always 20 ms of playback.
         stitched = fade_on_cut(stitched, lambda: length_cut, sr // 50)
     func = with_producer_cleanup(stitched)
@@ -1609,19 +1652,27 @@ async def audio_response(func, response_format, stream, stream_format, extra_hea
     # plugin decodes and pushes (mime audio/pcm, sample_rate {sr}).
     if stream and stream_format == 'sse':
         async def sse_stream():
+            # Keep the normal SSE terminator on backend errors, but never
+            # yield from a generator the client is closing.
+            disconnected = False
             try:
                 async for chunk in func:
                     audio_b64 = base64.b64encode(chunk).decode('ascii')
                     evt = json.dumps({'type': 'speech.audio.delta', 'audio': audio_b64})
                     yield f'data: {evt}\n\n'
                     await asyncio.sleep(0)
+            except (GeneratorExit, asyncio.CancelledError):
+                disconnected = True
+                await func.aclose()
+                raise
             finally:
-                done = json.dumps({
-                    'type': 'speech.audio.done',
-                    'usage': {'input_tokens': 0, 'output_tokens': 0},
-                })
-                yield f'data: {done}\n\n'
-                yield 'data: [DONE]\n\n'
+                if not disconnected:
+                    done = json.dumps({
+                        'type': 'speech.audio.done',
+                        'usage': {'input_tokens': 0, 'output_tokens': 0},
+                    })
+                    yield f'data: {done}\n\n'
+                    yield 'data: [DONE]\n\n'
         return StreamingResponse(
             sse_stream(),
             media_type='text/event-stream',
@@ -1635,9 +1686,10 @@ async def audio_response(func, response_format, stream, stream_format, extra_hea
                 wav_header = struct.pack('<4sI4s', b'RIFF', max_data + 36, b'WAVE')
                 wav_header += struct.pack('<4sIHHIIHH', b'fmt ', 16, 1, 1, sr, sr * 2, 2, 16)
                 wav_header += struct.pack('<4sI', b'data', max_data)
-                yield wav_header
-                async for chunk in func:
-                    yield chunk
+                async with contextlib.aclosing(func):
+                    yield wav_header
+                    async for chunk in func:
+                        yield chunk
             return StreamingResponse(wav_stream(), media_type="audio/wav", headers=stream_headers)
         else:
             stream_headers['X-Audio-Sample-Rate'] = str(sr)
@@ -2014,7 +2066,7 @@ def interleave_context(key):
         return ()
 
 
-def load_interleave(key, voice, text, max_tokens, max_retain):
+def load_interleave(key, voice, text, max_tokens, max_retain, sentences=None):
     """Read an interleave id's history and size it for this request (app/interleave.py).
 
     Returns (RequestInterleave, max_tokens): the turns that go into the prompt -- the
@@ -2029,11 +2081,15 @@ def load_interleave(key, voice, text, max_tokens, max_retain):
         except Exception as e:
             logging.warning(f'interleave {key}: store read failed, generating cold: {e}')
             history = []
-        turns, fitted = fit_interleave(
-            select_voice(history, voice), text, max_tokens,
-            LM_MAX_MODEL_LEN, INTERLEAVE_MAX_TOKENS, INTERLEAVE_MIN_GEN_TOKENS,
-            max_retain, voice,
-        )
+        if sentences is not None:
+            sentences.history = select_voice(history, voice)
+            turns, fitted = sentences.fit(sentences.pieces[0], max_tokens)
+        else:
+            turns, fitted = fit_interleave(
+                select_voice(history, voice), text, max_tokens,
+                LM_MAX_MODEL_LEN, INTERLEAVE_MAX_TOKENS, INTERLEAVE_MIN_GEN_TOKENS,
+                max_retain, voice,
+            )
         ctx = RequestInterleave(store=interleave_store, key=key, voice=voice, text=text,
                                 turns=turns, max_retain=max_retain)
         logging.info(
@@ -2089,14 +2145,29 @@ async def delete_interleave(interleave_id: str):
     return {'interleave_id': interleave_id, 'deleted': interleave_store.delete(interleave_id)}
 
 
-async def speech_tokens_response(data, prompt, max_tokens, interleave, normalized):
+async def speech_tokens_response(data, prompt, max_tokens, interleave, normalized,
+                                 sentences=None, request=None):
     """response_format=tokens: the same prompt and sampling as an audio request, the LM's speech tokens back as
-    JSON, no codec. A clean finish (not `length`) is committed to the interleave store like an audio turn, so the
+    JSON, no codec. An explicit stop is committed to the interleave store like an audio turn, so the
     next chunk of the reply keeps its context."""
     body = {'model': data.model, 'prompt': prompt, 'max_tokens': max_tokens,
             'temperature': data.temperature, 'repetition_penalty': data.repetition_penalty}
     if DUMMY_TOKENS_FILE:
         completion, finish = DUMMY_TOKENS, 'stop'
+    elif sentences is not None:
+        headers = {'accept': 'application/json', 'Content-Type': 'application/json'}
+        if TTS_API_KEY:
+            headers['Authorization'] = f'Bearer {TTS_API_KEY}'
+        parts = []
+
+        async def collect(delta):
+            parts.append(delta)
+
+        try:
+            finish = await run_sentences(sentences, body, headers, request, collect)
+        except RuntimeError as e:
+            raise HTTPException(status_code=502, detail=str(e))
+        completion = ''.join(parts)
     elif LM_BACKEND in ('inprocess', 'native'):
         completion, finish = await speech_tokens.collect(lm_local.stream(prompt, {**body, 'stream': True}))
     else:
@@ -2109,23 +2180,28 @@ async def speech_tokens_response(data, prompt, max_tokens, interleave, normalize
                     speech_tokens.http_deltas(session.post, TTS_API, headers, body))
         except RuntimeError as e:
             raise HTTPException(status_code=502, detail=str(e))
+    if finish == 'length' and sentences is None and LENGTH_GUARD:
+        logging.warning('Speech guards length_cuts=1 repeat_cuts=0 max_tokens=%d', max_tokens)
     ileave = None
     if interleave is not None:
         ids = speech_tokens.parse_ids(completion)
-        stored = interleave.commit(ids) if finish != 'length' else None
+        stored = interleave.commit(ids) if finish == 'stop' else None
         ileave = {'id': interleave.key, 'history_turns': len(interleave.turns),
                   'stored': stored is not None}
-    return JSONResponse(
-        speech_tokens.response_body(model=data.model, voice=data.voice, text_in=data.input, normalized=normalized,
-                                    completion=completion, finish_reason=finish,
-                                    prompt=prompt if data.return_prompt else None, interleave=ileave),
-        headers=interleave.headers() if interleave is not None else None)
+    result = speech_tokens.response_body(
+        model=data.model, voice=data.voice, text_in=data.input, normalized=normalized,
+        completion=completion, finish_reason=finish,
+        prompt=prompt if data.return_prompt else None, interleave=ileave)
+    if sentences is not None and data.return_prompt:
+        result['prompts'] = sentences.prompts
+    return JSONResponse(result, headers=interleave.headers() if interleave is not None else None)
 
 
 @app.post('/v1/audio/speech')
 async def tts_stream(data: TTSRequest, request: Request = None):
     speaker = data.voice
     max_tokens = data.max_tokens
+    sentences = None
     interleave = None
     # body field first; the header is for clients that cannot add body fields
     interleave_key = data.interleave_id or (
@@ -2150,21 +2226,34 @@ async def tts_stream(data: TTSRequest, request: Request = None):
                     model=data.model, voice=speaker, text_in=data.input, normalized=s, completion='',
                     finish_reason=None, prompt='' if data.return_prompt else None))
             return await audio_response(_no_audio(), data.response_format, data.stream, data.stream_format)
+        pieces = (split_sentences(s, SENTENCE_SPLIT_MIN_CHARS, SENTENCE_SPLIT_PIECE_CHARS)
+                  if SENTENCE_SPLIT else [s])
+        if len(pieces) > 1 or REPEAT_GUARD:
+            retain = min((v for v in (MAX_RETAIN_INTERLEAVE, data.max_retain_interleave)
+                          if v > 0), default=0)
+            sentences = SentencePlan(pieces, speaker, max_tokens, retain,
+                                     shared_limit='max_tokens' in data.model_fields_set)
+            if data.response_format == 'tokens' and data.return_prompt:
+                sentences.prompts = []
         if interleave_key and interleave_store is not None:
             interleave, max_tokens = load_interleave(
-                interleave_key, speaker, s, data.max_tokens, data.max_retain_interleave,
+                interleave_key, speaker, s, data.max_tokens, data.max_retain_interleave, sentences,
             )
-        if LENGTH_GUARD:
+        elif sentences is not None:
+            _, max_tokens = sentences.fit(pieces[0], max_tokens)
+        if LENGTH_GUARD and sentences is None:
             # Clamp after fitting history so generation keeps the same prompt.
             # Both audio and token responses send this limit to the LM itself.
             max_tokens = min(max_tokens, token_budget(s))
         # with no history this is exactly the plain single-turn prompt
-        prompt = build_prompt(interleave.turns if interleave is not None else [], speaker, s)
+        prompt = build_prompt(interleave.turns if interleave is not None else [], speaker,
+                              sentences.pieces[0] if sentences is not None else s)
         logging.info(f'prompt: {prompt_for_log(prompt)}')
 
     if data.response_format == 'tokens':
         return await speech_tokens_response(data, prompt, max_tokens, interleave,
-                                            normalized=s if not DUMMY_TOKENS_FILE else data.input)
+                                            normalized=s if not DUMMY_TOKENS_FILE else data.input,
+                                            sentences=sentences, request=request)
 
     return await stream_speech(
         prompt=prompt,
@@ -2183,6 +2272,7 @@ async def tts_stream(data: TTSRequest, request: Request = None):
         speaking_rate=data.speaking_rate,
         interleave=interleave,
         guard_length=LENGTH_GUARD and not DUMMY_TOKENS_FILE,
+        sentences=sentences,
         extra_headers=interleave.headers() if interleave is not None else None,
     )
 
