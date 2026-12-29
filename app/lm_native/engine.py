@@ -40,9 +40,11 @@ import flashinfer
 import numpy as np
 import torch
 
-from app.env import LM_PENALTY_SKIP_STOP
+from app.env import LM_PENALTY_SKIP_STOP, LM_UNSTICK_TOKENS
 from app.lm_native.model import Qwen3
 from app.speech_tokens import delta
+
+SPEECH_START, SPEECH_END = 151670, 217206  # half-open speech token ID range
 
 log = logging.getLogger('lm_native')
 PROFILE = os.environ.get('LM_PROFILE', '') == '1'  # per-2 s window: steps/s, batch, tokens/s, loop time split
@@ -62,6 +64,8 @@ class Seq:
     launched: int = 0                 # sampled tokens launched (the last one sits in cur_tok[row])
     finished: str | None = None
     aborted: bool = False
+    speech_run: int = 0
+    unstick_steps: int = 0
     t_submit: float = 0.0
     t_first: float = 0.0
     buf: list = field(default_factory=list)  # text not yet handed to the sink (LM_EMIT_EVERY)
@@ -170,6 +174,8 @@ class Engine:
         self.penalty = torch.zeros(R, m.vocab, dtype=torch.bool, device=dev)
         self.penalizable = _penalizable_tokens(self.eos, m.vocab, dev)
         self.cur_tok = torch.zeros(R, dtype=torch.int64, device=dev)
+        if LM_UNSTICK_TOKENS:
+            self.speech_runs = torch.zeros(R, dtype=torch.int32, device=dev)
         self.rep_t = torch.ones(R, dtype=torch.float32, device=dev)
         self.temp_t = torch.ones(R, dtype=torch.float32, device=dev)
         self.true_ = torch.ones((), dtype=torch.bool, device=dev)  # a device True: no host copy inside a graph
@@ -282,6 +288,8 @@ class Engine:
             s.row = r = self.free_rows.popleft()
             # on the engine stream, so they land before this sequence's first step reads them
             self.block_table[r, :need] = self.pin.to(s.pages, torch.int32, self.device)
+            if LM_UNSTICK_TOKENS:
+                self.speech_runs[r].zero_()  # no prompt tokens or previous row owner
             self.penalty[r].zero_()
             # Keep the full prompt for attention, including earlier turn boundaries.
             ids = self.pin.to(s.prompt, torch.int64, self.device)
@@ -293,6 +301,8 @@ class Engine:
             self.running.append(s)
 
     def _retire(self, s: Seq) -> None:
+        if s.unstick_steps:
+            log.info("Speech guards unstick_steps=%d finish=%s", s.unstick_steps, s.finished)
         self.n_finished += 1
         if s in self.running:
             self.running.remove(s)
@@ -522,6 +532,15 @@ class Engine:
                 continue
             if not s.out:
                 s.t_first = now
+            if LM_UNSTICK_TOKENS:
+                # Count delivered steps, including the change or EOS, without
+                # synchronizing the GPU or charging a wasted post-EOS launch.
+                if s.speech_run >= LM_UNSTICK_TOKENS:
+                    s.unstick_steps += 1
+                if SPEECH_START <= tok < SPEECH_END:
+                    s.speech_run = s.speech_run + 1 if s.out and s.out[-1] == tok else 1
+                else:
+                    s.speech_run = 0
             s.out.append(tok)
             self.n_tokens += 1
             fin = None
@@ -562,6 +581,13 @@ class Engine:
         rep = self.rep_t.index_select(0, rows)[:, None]
         l = torch.where(self.penalty.index_select(0, rows), torch.where(l > 0, l / rep, l * rep), l)
         temp = self.temp_t.index_select(0, rows)
+        if LM_UNSTICK_TOKENS:
+            # Only previous samples count. Do not resample or change the
+            # exponential draw shape, even for a normally greedy request.
+            runs = self.speech_runs.index_select(0, rows)
+            active = runs >= LM_UNSTICK_TOKENS
+            temp = torch.where(active, temp.clamp_min(1.), temp)
+            l[:, SPEECH_END:].masked_fill_(active[:, None], -torch.inf)
         greedy = temp < 1e-5
         probs = (l / torch.where(greedy, torch.ones_like(temp), temp)[:, None]).softmax(-1)
         tok = probs.div_(torch.empty_like(probs).exponential_()).argmax(-1)
@@ -569,6 +595,10 @@ class Engine:
         # EOS can still have one decode step in flight before the CPU retires it.
         mark = self.true_ if self.penalizable is None else self.penalizable.index_select(0, tok)
         self.penalty.index_put_((rows, tok), mark)
+        if LM_UNSTICK_TOKENS:
+            same = tok == self.cur_tok.index_select(0, rows)
+            speech = (tok >= SPEECH_START) & (tok < SPEECH_END)
+            self.speech_runs.index_copy_(0, rows, torch.where(speech, runs * same + 1, 0))
         self.cur_tok.index_copy_(0, rows, tok)
         return tok
 

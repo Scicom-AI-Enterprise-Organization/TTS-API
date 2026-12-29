@@ -21,10 +21,11 @@ def test_opt_in(monkeypatch):
     assert runpy.run_path(env.__file__)["LM_PENALTY_SKIP_STOP"] is True
 
 
-def native(monkeypatch, enabled, prompt):
+def native(monkeypatch, enabled, prompt, unstick=0, vocab=8):
     monkeypatch.setitem(sys.modules, "flashinfer", NS())
     monkeypatch.setitem(sys.modules, "app.lm_native.model", NS(Qwen3=object))
     monkeypatch.setattr(env, "LM_PENALTY_SKIP_STOP", enabled)
+    monkeypatch.setattr(env, "LM_UNSTICK_TOKENS", unstick)
     module = runpy.run_module("app.lm_native.engine", alter_sys=True)
     engine = object.__new__(module["Engine"])
     engine.waiting = deque([module["Seq"](prompt, 3, 0., 2., None)])
@@ -35,12 +36,17 @@ def native(monkeypatch, enabled, prompt):
     engine.block_table = torch.zeros(2, 1, dtype=torch.int32)
     engine.device = torch.device("cpu")
     engine.pin = NS(to=lambda x, dtype, device: torch.tensor(x, dtype=dtype, device=device))
-    engine.penalizable = module["_penalizable_tokens"](STOPS, 8, engine.device)
-    engine.penalty = torch.ones(2, 8, dtype=torch.bool)  # stale state from prior requests
+    engine.penalizable = module["_penalizable_tokens"](STOPS, vocab, engine.device)
+    engine.penalty = torch.ones(2, vocab, dtype=torch.bool)  # stale state from prior requests
     engine.rep_t = torch.ones(2)
     engine.temp_t = torch.ones(2)
     engine.true_ = torch.tensor(True)
     engine.cur_tok = torch.zeros(2, dtype=torch.long)
+    if unstick:
+        # Small vocabulary with IDs 1 and 2 as speech, 0 as EOS and 3+ as padding.
+        if vocab == 8:
+            engine._sample.__globals__.update(SPEECH_START=1, SPEECH_END=3)
+        engine.speech_runs = torch.tensor([0, 42], dtype=torch.int32)
     engine._admit()
     return engine
 
@@ -130,3 +136,117 @@ def test_vllm_adapter_with_checkpoint_eos(monkeypatch):
     assert worker.apply(scores.clone()).tolist() == [[1., -4., 3., 4., 5., -6.]]
     outputs.extend([2, 3])
     assert worker.apply(scores.clone()).tolist() == [[1., -4., 1.5, 4., 5., -6.]]
+
+
+@pytest.mark.parametrize("backend", ["inprocess", "http"])
+def test_unstick_requires_native(monkeypatch, backend):
+    monkeypatch.setenv("LM_BACKEND", backend)
+    monkeypatch.setenv("LM_MODEL", "checkpoint")
+    monkeypatch.delenv("CODEC_URL", raising=False)
+    monkeypatch.delenv("LM_UNSTICK_TOKENS", raising=False)
+    assert runpy.run_path(env.__file__)["LM_UNSTICK_TOKENS"] == 0
+    monkeypatch.setenv("LM_UNSTICK_TOKENS", "75")
+    with pytest.raises(ValueError, match="LM_UNSTICK_TOKENS"):
+        runpy.run_path(env.__file__)
+
+
+def test_unstick_counter_and_eos(monkeypatch, caplog):
+    import logging
+    import numpy as np
+
+    e = native(monkeypatch, False, [1, 1, 1], unstick=3)
+    assert e.speech_runs[1] == 0
+    e.eos, e.dispatch, e.retired, e.last_event = {0}, None, [], None
+    e.code_of = np.arange(8)
+    e.text_of = str
+    e.n_tokens = e.n_finished = 0
+    seq = e.running[0]
+    seq.sink = lambda *args: None
+    seq.max_tokens = 100
+    rows = torch.tensor([1])
+    # Prompt and non-speech runs never trigger. Step after three speech
+    # tokens masks padding, continues on repetition and resets on a change.
+    with caplog.at_level(logging.INFO):
+        for token, count, steps in [(4, 0, 0)] * 4 + [
+            (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 1), (2, 1, 2),
+            (4, 0, 2), (2, 1, 2), (2, 2, 2), (2, 3, 2), (0, 0, 3),
+        ]:
+            logits = torch.full((1, 8), -torch.inf)
+            logits[0, token] = 10.
+            if e.speech_runs[1] >= 3:
+                logits[0, 3:] = 1000.
+            sampled = e._sample(logits, rows)
+            assert sampled.item() == token
+            e._process(NS(event=NS(synchronize=lambda: None), host=sampled, seqs=[seq]))
+            assert seq.speech_run == count == e.speech_runs[1].item()
+            assert seq.unstick_steps == steps
+    assert seq.finished == "stop"
+    assert caplog.text.count("Speech guards unstick_steps=3 finish=stop") == 1
+
+
+def test_unstick_seed_and_batch_isolation(monkeypatch):
+    def run(threshold):
+        e = native(monkeypatch, False, [1], unstick=threshold)
+        e.penalty.zero_()
+        e.temp_t[0] = .3  # stochastic neighbour, greedy stuck request
+        e.rep_t[:] = 1.
+        rows = torch.tensor([1, 0])
+        torch.manual_seed(17)
+        results = []
+        for i in range(100):
+            # The first row has 0.92 probability of silence before sharpening.
+            # Alternate the neighbour's candidates to preclude any run.
+            logits = torch.full((2, 8), -torch.inf)
+            logits[0, 1:3] = torch.tensor([2.5, 0.])
+            logits[1, 1 + i % 2] = 1.
+            logits[1, 7] = .9
+            results.append(e._sample(logits, rows))
+        return torch.stack(results), torch.get_rng_state()
+
+    baseline, state = run(0)
+    hot, hot_state = run(5)
+    again, _ = run(5)
+    assert torch.equal(hot_state, state)
+    assert torch.equal(hot, again)
+    assert torch.equal(hot[:, 1], baseline[:, 1])
+    assert torch.equal(hot[:5], baseline[:5])
+    assert (baseline[:, 0] == 1).all() and (hot[:, 0] == 2).any()
+
+
+@pytest.mark.parametrize("temperature", [0., .3, 1., 1.4])
+def test_unstick_temperature_after_penalty(monkeypatch, temperature):
+    e = native(monkeypatch, True, [1, 1], unstick=1)
+    e.temp_t[1] = temperature
+    e.cur_tok[1] = 1
+    e.speech_runs[1] = 1
+    logits = torch.tensor([[0., 4., 1., 100., 100., 100., 100., 100.]])
+    expected = torch.tensor([[0., 2., 1.] + [-torch.inf] * 5]) / max(temperature, 1.)
+    original = torch.Tensor.softmax
+    observed = []
+
+    def capture(tensor, *args, **kwargs):
+        observed.append(tensor.clone())
+        return original(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "softmax", capture)
+    e._sample(logits, torch.tensor([1]))
+    assert torch.equal(observed[0], expected)
+    assert e.temp_t[1].item() == pytest.approx(temperature)
+
+
+@pytest.mark.parametrize("speech,stop", [(151670, 151643), (217205, 151645)])
+def test_unstick_speech_boundaries(monkeypatch, speech, stop):
+    e = native(monkeypatch, False, [speech], unstick=2, vocab=217208)
+    rows = torch.tensor([1])
+    logits = torch.full((1, 217208), -torch.inf)
+    for token in [151669, 151669, 217206, 217206, speech, speech]:
+        logits.fill_(-torch.inf)
+        logits[0, token] = 1.
+        assert e._sample(logits, rows).item() == token
+        if token != speech:
+            assert e.speech_runs[1] == 0
+    logits.fill_(-torch.inf)
+    logits[0, stop] = 0.
+    logits[0, 217206:] = 1000.
+    assert e._sample(logits, rows).item() == stop
+    assert e.speech_runs[1] == 0

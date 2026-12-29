@@ -24,9 +24,15 @@ MODEL_NAME = os.environ.get('MODEL_NAME', 'TTS-model')
 #              batching, CUDA graphs, vLLM's sampling), no vLLM at all: the LM and the codec on one card in
 #              one process. ⚠ ONE uvicorn worker, as for inprocess.
 LM_PENALTY_SKIP_STOP = os.environ.get('LM_PENALTY_SKIP_STOP', 'false').strip().lower() == 'true'
+LM_UNSTICK_TOKENS = int(os.environ.get('LM_UNSTICK_TOKENS', '0'))
+if LM_UNSTICK_TOKENS < 0:
+    raise ValueError('LM_UNSTICK_TOKENS must be nonnegative')
 LM_BACKEND = os.environ.get('LM_BACKEND', 'http').strip().lower()
 if LM_BACKEND not in ('http', 'inprocess', 'native'):
     raise ValueError(f"LM_BACKEND must be 'http', 'inprocess' or 'native', got {LM_BACKEND!r}")
+if LM_UNSTICK_TOKENS and (LM_BACKEND == 'inprocess' or
+                          (LM_BACKEND == 'http' and not os.environ.get('CODEC_URL'))):
+    raise ValueError('LM_UNSTICK_TOKENS requires the native LM core, not vLLM')
 LM_MODEL = os.environ.get('LM_MODEL', '')                     # local dir or HF repo id
 if LM_BACKEND in ('inprocess', 'native') and not LM_MODEL:
     raise ValueError(f'LM_BACKEND={LM_BACKEND} needs LM_MODEL (a checkpoint dir or HF repo id)')
