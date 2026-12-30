@@ -887,6 +887,29 @@ _VOICE_SPELLING = [
 ]
 
 
+# The TTS LM loses count of one digit said five times or more without a pause: over 800 takes of
+# phones with seven equal digits (2026-12-30) 16 % in Malay and 23 % in English had a digit too
+# many or too few, and 6 and 8 % with a comma ("seven seven seven, seven seven seven seven").
+_DIGIT_WORD = '|'.join(sorted({w for v in _DIGITS.values() for w in v} | {'sifar'}))
+_LONG_RUN = re.compile(rf'(?i)(?<![\w-])(?P<before>(?:{_DIGIT_WORD}) )?(?P<d>{_DIGIT_WORD})(?P<more>(?: (?P=d)){{4,}})(?![\w-])'
+                       rf'(?P<after> (?={_DIGIT_WORD})(?=\w+(?![\w-])))?')
+
+
+def run_pauses(text):
+    """"zero one nine seven seven seven seven seven seven seven" -> "zero one nine, seven seven seven,
+    seven seven seven seven": five or more equal digit words in a row, in threes and fours, a comma
+    between them and at the digits around them. The digits never change."""
+    def spoken(m):
+        words, parts = (m.group('d') + m.group('more')).split(), []
+        while words:
+            n = {5: 2}.get(len(words), 3 if len(words) in (3, 6, 7) or len(words) > 8 else 4)
+            parts.append(' '.join(words[:n]))
+            words = words[n:]
+        before = m.group('before')
+        return (before.rstrip() + ', ' if before else '') + ', '.join(parts) + (', ' if m.group('after') else '')
+    return _LONG_RUN.sub(spoken, text)
+
+
 def voice_spelling(normalized):
     """The last step before the voice: text that is right but that the TTS LM says badly.
     Malay and English only: nothing was compared in Chinese or Tamil."""
@@ -894,7 +917,7 @@ def voice_spelling(normalized):
         return normalized
     for pattern, spelling in _VOICE_SPELLING:
         normalized = pattern.sub(spelling, normalized)
-    return normalized
+    return run_pauses(normalized)
 
 
 # "Subramaniam a/l Krishnan": the LLM wrote it out in some names (2026-12-28) and left the rest
