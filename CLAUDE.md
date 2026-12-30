@@ -240,10 +240,16 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   5111 in our records" was "fifty one eleven" 10 of 10), unless the sentence or the call's newest cue says amount, count, time or
   address, or no known word follows it. "2625 atau 2024": a year-like number next to another code is a code. A lone "2024" stays a
   year unless the call is about a code. This changes 11 of 994 truth-set texts: invoice numbers, PINs, codes, serials, a car plate.
-  **Long runs of one digit (`run_pauses()` in `app/llm_normalizer.py`):** five or more equal digit words in a row get commas
-  (5 is 2+3, 6 is 3+3, 7 is 3+4), English and Malay, last step of `voice_spelling()`; digits never change. Without a pause the
-  production voice said a wrong number of digits in 23 % (en) and 16 % (ms) of 400 takes each, with one 8 % and 6 %. Do not count
+  **Long runs of one digit (`run_pauses()` in `app/llm_normalizer.py`):** five or more equal digit words in a row, last step of
+  `voice_spelling()`; digits never change. English: "triple seven, double seven, double seven", also when the run came in whole
+  groups ("777 7777"). Malay: commas (5 is 2+3, 6 is 3+3, 7 is 3+4). An IC keeps its parts. Without a pause the production voice
+  said a wrong number of digits in 23 % (en) and 16 % (ms) of 400 takes each, with one 8 % and 6 %, with "triple, double" 0.2 %.
+  Blind, one listener, 10 numbers: "triple, double" easiest in 5 of 5 English ones, the comma in 4 of 5 Malay ones. Do not count
   long runs with Whisper: it writes six digits for a correct seven. `tests/test_run_pauses.py`.
+- `quoted_monthly_bill()` (`app/llm_normalizer.py`): **"Monthly Bill", the name on the screen, goes in quotes in a Malay reply** (2026-12-30).
+  The voice slides from "month" towards "moon" there. First vowel by formants, live voice, nearer to "moon": 24 of 60 takes as written,
+  0 of 60 in quotes; same pauses, 0.15 s longer, same transcript. **Only this name:** quotes make a plain "yuran monthly" worse
+  (1 of 40 -> 10 of 40). Whisper writes "monthly" either way, even for a deliberate "moonthly", so it cannot check this.
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
   lakhs below 10⁷, `ta_attach()` glues case suffixes: 2024ல் → …நான்கில்), `lang.py` (script → zh/ta;

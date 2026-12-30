@@ -239,6 +239,20 @@ def sentence_language(text, context=()):
     return context_language(context)
 
 
+# The voice slides from "month" towards "moon" when the bill tab's name stands in a Malay reply
+# (a caller's test heard "Munthly bill", 2026-12-22). The live voice, "Pada tab Monthly Bill, tekan
+# View Bill ...", first vowel nearer to "moon" than to "month": 24 of 60 takes as written, 0 of 60
+# in quotes, no added pause. Only this name: quotes make a plain "yuran monthly" worse (1 -> 10 of 40).
+_MONTHLY_BILL = re.compile(r"""(?<![\w"'“‘-])(?:Monthly Bill|MONTHLY BILL)(?![\w"'”’-])""")
+
+
+def quoted_monthly_bill(text, context=()):
+    """`Monthly Bill`, the name on the screen, in quotes when the reply is Malay (sentence_language)."""
+    if not text or 'monthly bill' not in text.lower() or sentence_language(text, context) != 'ms':
+        return text
+    return _MONTHLY_BILL.sub('"Monthly Bill"', text)
+
+
 _CALL_LANGUAGE = re.compile(r'(?i)(?<![a-z])call in (english|malay|mandarin|chinese)(?![a-z])')
 
 
@@ -889,24 +903,49 @@ _VOICE_SPELLING = [
 
 # The TTS LM loses count of one digit said five times or more without a pause: over 800 takes of
 # phones with seven equal digits (2026-12-30) 16 % in Malay and 23 % in English had a digit too
-# many or too few, and 6 and 8 % with a comma ("seven seven seven, seven seven seven seven").
+# many or too few, and 6 and 8 % with a comma ("seven seven seven, seven seven seven seven"), and
+# 0.2 % as "triple seven, double seven, double seven". A blind listener found that the easiest to
+# check in 5 of 5 English numbers, and the comma in 4 of 5 Malay ones: hence one of each.
 _RUN_WORD = '|'.join(sorted({w for v in _DIGITS.values() for w in v} | {'sifar'}))
 _LONG_RUN = re.compile(rf'(?i)(?<![\w-])(?P<before>(?P<b>{_RUN_WORD}) (?!(?P=b)(?![\w-])))?(?P<d>{_RUN_WORD})(?P<more>(?: (?P=d)){{4,}})(?![\w-])'
                        rf'(?P<after> (?={_RUN_WORD})(?=\w+(?![\w-])))?')
 
 
+_ENGLISH_DIGIT = '|'.join(_DIGITS['en'])
+_NO_DIGIT_BEFORE = ''.join(rf'(?<!\b{w} )' for w in _DIGITS['en'])
+# whole comma groups of one digit, three or more in each: "seven seven seven, seven seven seven seven".
+# An IC's "one one, one one one one" is not one: its parts are what the caller checks.
+_GROUPED_RUN = re.compile(rf'(?i)(?<![\w-]){_NO_DIGIT_BEFORE}(?P<d>{_ENGLISH_DIGIT})(?: (?P=d)){{2,}}(?:, (?P=d)(?: (?P=d)){{2,}})+(?![\w-])(?! (?:{_ENGLISH_DIGIT})(?![\w-]))')
+
+
+def _triples(words):
+    """seven "seven" -> "triple seven, double seven, double seven"."""
+    parts, left = [], len(words)
+    while left:
+        n = 2 if left in (2, 4) else 3
+        parts.append(('double ' if n == 2 else 'triple ') + words[0].lower())
+        left -= n
+    out = ', '.join(parts)
+    return out[0].upper() + out[1:] if words[0][0].isupper() else out
+
+
 def run_pauses(text):
-    """"zero one nine seven seven seven seven seven seven seven" -> "zero one nine, seven seven seven,
-    seven seven seven seven": five or more equal digit words in a row, in threes and fours, a comma
-    between them and at the digits around them. The digits never change."""
+    """Five or more equal digit words in a row, said so that the voice keeps count and a caller can check it.
+    English: "zero one nine seven seven seven seven seven seven seven" -> "zero one nine, triple seven,
+    double seven, double seven", also when it came in whole groups. Malay: "..., tujuh tujuh tujuh, tujuh
+    tujuh tujuh tujuh". A comma to the digits around the run. The digits never change."""
     def spoken(m):
         words, parts = (m.group('d') + m.group('more')).split(), []
+        if words[0].lower() in _DIGITS['en']:
+            parts = [_triples(words)]
+            words = []
         while words:
             n = {5: 2}.get(len(words), 3 if len(words) in (3, 6, 7) or len(words) > 8 else 4)
             parts.append(' '.join(words[:n]))
             words = words[n:]
         before = m.group('before')
         return (before.rstrip() + ', ' if before else '') + ', '.join(parts) + (', ' if m.group('after') else '')
+    text = _GROUPED_RUN.sub(lambda m: ', '.join(_triples(g.split()) for g in m.group(0).split(', ')), text)
     return _LONG_RUN.sub(spoken, text)
 
 

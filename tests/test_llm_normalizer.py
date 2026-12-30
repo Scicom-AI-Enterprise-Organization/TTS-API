@@ -32,6 +32,7 @@ from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capit
     number_language,
     context_language,
     fallback_language,
+    quoted_monthly_bill,
     postcode_readings,
     unit_readings,
     unit_hint,
@@ -786,6 +787,36 @@ class TestRejectedReason:
 
 
 LIVE_READY = all(os.environ.get(k) for k in ('OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL_NAME'))
+
+
+class TestMonthlyBill:
+    """The bill tab's name in quotes, in a Malay reply only."""
+
+    @pytest.mark.parametrize('text, out', [
+        ('Pada tab Monthly Bill, tekan View Bill pada bulan yang Puan mahu.',
+         'Pada tab "Monthly Bill", tekan View Bill pada bulan yang Puan mahu.'),
+        ('Pada tab Monthly Bill.', 'Pada tab "Monthly Bill".'),
+        ('Sila buka tab MONTHLY BILL.', 'Sila buka tab "Monthly Bill".'),
+    ])
+    def test_quoted_in_malay(self, text, out):
+        assert quoted_monthly_bill(text) == out
+        assert quoted_monthly_bill(out) == out
+
+    @pytest.mark.parametrize('text', [
+        'On the Monthly Bill tab, tap View Bill for the month you want.',
+        'Yuran monthly anda sudah dikemas kini.',
+        'Jumlah monthly bill Puan sudah sedia.',
+        "Pada tab 'Monthly Bill', tekan View Bill.",
+        'Pada tab \u201cMonthly Bill\u201d, tekan View Bill.',
+        'Sila semak Monthly Billing anda.',
+        'Monthly Bill.', '', None,
+    ])
+    def test_left_alone(self, text):
+        assert quoted_monthly_bill(text) == text
+
+    def test_a_bare_name_takes_the_calls_language(self):
+        assert quoted_monthly_bill('Monthly Bill.', ['Sila buka aplikasi itu dan tekan bil anda.']) == '"Monthly Bill".'
+        assert quoted_monthly_bill('Monthly Bill.', ['Please open the app and tap your bill.']) == 'Monthly Bill.'
 
 
 @pytest.mark.skipif(not LIVE_READY, reason='OPENAI_* env not set (set -a; source .env)')

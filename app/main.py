@@ -26,7 +26,7 @@ from app.normalizer.chinese import normalize_chinese, is_chinese_dominant, CJK_R
 from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, phone_words, plain_capitals,
                                 parent_words, mail_words, date_words, names_in_capitals, sayable_capitals, voice_spelling,
                                 LLMNormalizerError, NormalizerMode, fallback_language, prompt_language, code_words,
-                                sentence_language)
+                                sentence_language, quoted_monthly_bill)
 from app.dictation import dictation_words
 from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
@@ -1944,7 +1944,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                 # closer stand-in for what the LLM would have said (bench/normalizer_agreement.py)
                 logging.warning('llm normalizer not configured, falling back to the spoken normalizer')
                 tracing.set_attributes(sp, {'normalizer.fallback': 'unconfigured'})
-                s = _post_normalize(spoken_normalize(_pre_normalize(data.input)))
+                s = quoted_monthly_bill(_post_normalize(spoken_normalize(_pre_normalize(data.input))), context)
                 tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                 return s
             else:
@@ -1963,7 +1963,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     # the caller what that reply would have become and save the ~0.55 s
                     # round trip -- which sat entirely in front of the first audio byte.
                     logging.info('llm normalizer skipped: nothing to normalize')
-                    s = _post_normalize(voice_spelling(mail_words(s)))   # an email already spelled out
+                    s = quoted_monthly_bill(_post_normalize(voice_spelling(mail_words(s))), context)   # an email already spelled out
                     tracing.set_attributes(sp, {'normalizer.llm_skipped': True,
                                                 'normalizer.chars_out': len(s)})
                     return s
@@ -1973,7 +1973,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     if not has_unspoken(r):
                         # the rules read every number/symbol; nothing is left for the LLM
                         logging.info('llm normalizer skipped: spoken rules covered the text')
-                        s = _post_normalize(voice_spelling(r))
+                        s = quoted_monthly_bill(_post_normalize(voice_spelling(r)), context)
                         tracing.set_attributes(sp, {'normalizer.llm_skipped': 'rule_first',
                                                     'normalizer.chars_out': len(s)})
                         return s
@@ -1989,7 +1989,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                         s = await llm_normalize(s, prompt=prompt, keep=spans, context=context, codes=codes)
                     logging.info(f'out from llm normalizer: {s}'
                                  + (f' (prompt: {prompt!r})' if prompt else ''))
-                    s = _post_normalize(voice_spelling(s))
+                    s = quoted_monthly_bill(_post_normalize(voice_spelling(s)), context)
                     tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                     return s
                 except LLMNormalizerError as e:
@@ -2000,7 +2000,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     # a chunk that cannot tell its language takes the call's, as it did for the LLM
                     lang = fallback_language(s, context, call)
                     s = code_words(s, codes, lang or sentence_language(s, context))
-                    s = _post_normalize(voice_spelling(mail_words(spoken_normalize(s, lang))))
+                    s = quoted_monthly_bill(_post_normalize(voice_spelling(mail_words(spoken_normalize(s, lang)))), context)
                     tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                     return s
         with tracing.span('normalize.rule'):
