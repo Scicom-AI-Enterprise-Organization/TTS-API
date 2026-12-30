@@ -179,3 +179,27 @@ def test_the_reply_is_rejected_with_a_prompt_too(monkeypatch):
 def test_the_fallback_reads_the_code_too():
     assert spoken_normalize('Is it 6 9 3 7?') == 'Is it six nine three seven?'
     assert spoken_normalize('Adakah ia 1 1 6?') == 'Adakah ia satu satu enam?'
+
+
+@pytest.mark.parametrize('text, out', [
+    ('Yang mana satu, 2625 atau 2024?', 'Yang mana satu, 2 6 2 5 atau 2 0 2 4?'),
+    ('2625 dan 2024.', '2 6 2 5 dan 2 0 2 4.'),
+    ('Which one, 2024 or 2625?', 'Which one, 2 0 2 4 or 2 6 2 5?'),
+    ('Puan maksudkan 5363?', 'Puan maksudkan 5 3 6 3?'),
+    ('So the last part is 5363?', 'So the last part is 5 3 6 3?'),
+])
+def test_two_codes_one_like_a_year(text, out):
+    assert dictation_words(text) == out
+
+
+@pytest.mark.parametrize('text', [
+    'Is it 2023 or 2024?', 'Tahun 2023 atau 2024?', 'There are 2625 customers in 2024.', 'Baik, 2024.',
+    'Which one, 100 or 2024?', 'Harga 2625 atau 2024 ringgit?',
+])
+def test_years_and_amounts_are_left_to_the_llm(text):
+    assert dictation_words(text) == text
+
+
+def test_a_year_like_code_follows_the_call():
+    assert dictation_words('Baik, 2024.', ('Boleh beri empat digit terakhir akaun?',)) == 'Baik, 2 0 2 4.'
+    assert dictation_words('Baik, 2024.', ('Tahun berapa puan mula melanggan?',)) == 'Baik, 2024.'
