@@ -70,6 +70,7 @@ okay ok okey alright right yes yeah no sorry thanks thank you so and or then jus
 correct number did we get have heard hear got said say i me let repeat again please sir madam
 baik ya betul tak ke kah tidak maaf terima kasih jadi dan atau adakah ia itu ini ialah adalah nombor nombornya saya kami
 dengar sebut ulang semula sekali lagi puan encik cik tuan anda awak kan untuk sahkan pengesahan
+mean meant which one last final part end yang mana maksudkan maksud bahagian akhir hujung
 zero one two three four five six seven eight nine double triple
 kosong sifar satu dua tiga empat lima enam tujuh lapan sembilan
 '''.split())
@@ -84,14 +85,16 @@ _DIGIT_BY_DIGIT = re.compile(r'(?i)digit[ -]by[ -]digit')
 _MAYBE_AMOUNT = re.compile(r'(?:19[5-9]|20[0-4])\d|\d*00')        # a year or a round number
 
 
-def _is_code(number, turns):
+def _is_code(number, turns, others=()):
     """Is an unlabelled `number` a code? The newest cue in `turns` (oldest first) decides. With no
-    cue at all it is, except a round number or a year, which may be an amount or a date."""
+    cue at all it is, except a round number or a year, which may be an amount or a date; next to a
+    number of the same length that is neither (`others`: "2625 or 2024?") it is a code as well."""
     for turn in reversed(turns):
         cues = list(_CUE.finditer(turn or ''))
         if cues:
             return bool(cues[-1].group('code'))
-    return not _MAYBE_AMOUNT.fullmatch(number)
+    return not _MAYBE_AMOUNT.fullmatch(number) or any(
+        len(o) == len(number) and not _MAYBE_AMOUNT.fullmatch(o) for o in others)
 
 
 def _spaced(digits, codes):
@@ -177,6 +180,7 @@ def dictation_words(text, context=(), codes=None, prompt=None):
     for i, part in enumerate(parts):
         words = re.findall(r"[a-z']+", part.lower())
         bare = part.strip() and all(w in _FILLER for w in words)
+        others = _NUMBER.findall(part)
         last = _LAST_DIGITS.search(part) and not any(m.group('other') for m in _CUE.finditer(part))
 
         def number(m):
@@ -184,7 +188,7 @@ def dictation_words(text, context=(), codes=None, prompt=None):
             if ending and _MAYBE_AMOUNT.fullmatch(m.group(0)) and not any(
                     c.group('code') and not _ENDING_WORD.fullmatch(c.group('code')) for c in _CUE.finditer(part)):
                 ending = None                   # "the offer ends in 2027"
-            if last or ending or bare and _is_code(m.group(0), turns):
+            if last or ending or bare and _is_code(m.group(0), turns, others):
                 return _spaced(m.group(0), codes)
             return m.group(0)
         parts[i] = _NUMBER.sub(number, part)
