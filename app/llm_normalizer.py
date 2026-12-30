@@ -19,6 +19,7 @@ from enum import Enum
 
 import aiohttp
 
+from app.dictation import code_changed
 from app.env import OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL_NAME, OPENAI_TIMEOUT
 from app.prompt import (SYSTEM_PROMPT, EXAMPLES, JSON_SCHEMA, CALLER_PROMPT_HEADER, CLOCK_HINT_HEADER,
                         NUMBER_LANGUAGE_HINT, POSTCODE_HINT, POSTCODE_HINT_TAIL, UNIT_HINT)
@@ -238,11 +239,26 @@ def sentence_language(text, context=()):
     return context_language(context)
 
 
-def fallback_language(text, context=()):
+_CALL_LANGUAGE = re.compile(r'(?i)(?<![a-z])call in (english|malay|mandarin|chinese)(?![a-z])')
+
+
+def prompt_language(prompt):
+    """'en', 'ms' or 'zh' when a caller `prompt` says which language the call is in ("This is a
+    phone call in Malay with ..."), else None. A voice agent sends such a prompt with every
+    request, so it must not switch the rules below off as a prompt about one text does."""
+    m = _CALL_LANGUAGE.search(prompt or '')
+    return m and {'english': 'en', 'malay': 'ms'}.get(m.group(1).lower(), 'zh')
+
+
+def fallback_language(text, context=(), call=None):
     """The language to hand the spoken normalizer when the LLM fails: the conversation's
     (context_language) for a Latin-script text whose own words cannot tell, else None (it
-    detects the language itself)."""
-    if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text) or sentence_language(text):
+    detects the language itself). `call`: prompt_language(), which decides when given."""
+    if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
+        return None
+    if call:
+        return call
+    if sentence_language(text):
         return None
     return context_language(context)
 
@@ -622,17 +638,17 @@ def _ic_label_before(text, end):
     return 'ic' if max(ic, default=-1) > max(other, default=-1) else 'other'
 
 
-def ic_words(text, context=(), spans=None):
+def ic_words(text, context=(), spans=None, lang=None):
     """`text` with every IC written as it is spoken. Dashed or spaced 6-2-4 unless the words
     before it call it something else (a ticket, an account); twelve digits together only when
     they call it an IC. The first six must be a real date, and nothing glued to a letter, a
     URL or an email address is touched. Malay or English as sentence_language() has it, else
-    by a "kad pengenalan", else English. `spans` gets each reading (rejected_reason's `keep`).
+    by a "kad pengenalan", else English; `lang` (prompt_language) overrides that. `spans` gets each reading (rejected_reason's `keep`).
     Chinese and Tamil text is left to the LLM."""
     if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
         return text
     cue = _IC_LABEL.search(text)
-    lang = sentence_language(text, context) or ('ms' if cue and cue.group(1) else 'en')
+    lang = lang or sentence_language(text, context) or ('ms' if cue and cue.group(1) else 'en')
 
     def spoken(m):
         glued, date, sep, state, last = m.groups()
@@ -647,6 +663,15 @@ def ic_words(text, context=(), spans=None):
             spans.append(out)
         return f'{glued} {out}' if glued else out
     return _IC_WRITTEN.sub(spoken, text)
+
+
+def code_words(text, codes, lang):
+    """The digit runs dictation_words() wrote one at a time ("1 8 3 5"), in words when `lang` is
+    known. As digits the LLM still read the last of three in pairs, 13 of 20 with an agent's prompt."""
+    if not codes or lang not in _DIGITS:
+        return text
+    return re.sub(r'(?<![\d.,])\d(?: \d)+(?![.,]?\d)', lambda m: ' '.join(_DIGITS[lang][int(d)] for d in m.group(0).split())
+                  if m.group(0).replace(' ', '') in codes else m.group(0), text)
 
 
 # A phone number written in groups is spelled out by rule too, with a pause between its groups:
@@ -678,14 +703,14 @@ def _phone_groups(area, rest):
     return parts if len(parts) > 1 else [digits[:-4], digits[-4:]] if len(digits) > 6 else [digits[:3], digits[3:]]
 
 
-def phone_words(text, context=(), spans=None):
+def phone_words(text, context=(), spans=None, lang=None):
     """`text` with every Malaysian phone number (0xx, +60, 1300, 1800) written as it is spoken,
     a comma at each group. Any other number written that way (a ticket, an account) is read the
     same, which is right for it too. Without a dash or a space in it, only when the words before
     it call it a phone number. `context` and `spans` as in ic_words; run that first."""
     if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
         return text
-    lang = sentence_language(text, context) or 'en'
+    lang = lang or sentence_language(text, context) or 'en'
 
     def spoken(m):
         g = m.groupdict()
@@ -769,11 +794,11 @@ _MONTHS = {'en': 'January February March April May June July August September Oc
 _SEN = re.compile(r'(?<![\w./@#=&%+?-])RM ?0\.(\d\d)(?![\w/@%-])(?!\.\w)')
 
 
-def date_words(text, context=()):
+def date_words(text, context=(), lang=None):
     """"03/04/2027" -> "the 3rd of April 2027" or "3 April 2027", and "RM0.05" -> "5 sen", in Malay or English text."""
     if not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
         return text
-    lang = sentence_language(text, context) or 'en'
+    lang = lang or sentence_language(text, context) or 'en'
 
     def spoken(m):
         day, month, year = int(m.group(2)), int(m.group(4)), int(m.group(5))
@@ -969,7 +994,7 @@ def _long_number_changed(text, normalized):
     return False
 
 
-def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_lang=None, postcodes=(), units=()):
+def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_lang=None, postcodes=(), units=(), call=None):
     """Why the LLM's `normalized` reply to `text` must not be spoken, or None if it may.
 
     `clocks`: the clock_readings() handed to the LLM, each to come back whole.
@@ -981,15 +1006,17 @@ def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_la
     `keep`: phrases already spelled out (rules.product_names) that the reply
     must hand back unchanged. Skipped for Tamil (no digit-word list here). With a caller
     `prompt` the keep, Chinese and leftover-digit checks are off, since a prompt may ask for
-    exactly that."""
+    exactly that, unless it only says which language the call is in (`call`, prompt_language)."""
+    free = prompt and not call
     for _, spoken in units:
         if not any(_clock_kept(normalized, s) for s in spoken):
             return 'unit number changed'
-    if not prompt:
+    if not free:
         squashed = ' '.join(normalized.lower().split())
         for k in keep:
             if ' '.join(k.lower().split()) not in squashed:
                 return 'spelled-out phrase changed'
+    if not prompt:
         for spoken in clocks:
             if not _clock_kept(normalized, spoken):
                 return 'clock time changed'
@@ -998,7 +1025,7 @@ def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_la
                 return 'postcode changed'
     if re.search('[஀-௿]', text):
         return None
-    changed = not prompt and _long_number_changed(text, normalized)
+    changed = not free and _long_number_changed(text, normalized)
     if not re.search(r'\d', text):               # an IC is already in words here
         return 'read-back digits changed' if changed else None
     if not re.search(r'\d', normalized) and not _NUMBER_WORD.search(normalized):
@@ -1007,23 +1034,24 @@ def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_la
         return 'read-back digits dropped'
     if changed:
         return 'read-back digits changed'
-    if prompt:
+    if free:
         return None
     if re.search(r'\d', normalized):
         return 'digits left'
-    if _HAN_CHAR.search(normalized) and not _CJK_TEXT.search(text):
+    if call != 'zh' and _HAN_CHAR.search(normalized) and not _CJK_TEXT.search(text):
         return 'Chinese numerals in non-Chinese text'
-    if number_lang == 'ms' and _english_numbers_added(' '.join((text, *clocks, *postcodes, *(x for _, ss in units for x in ss))), normalized):
+    if not prompt and number_lang == 'ms' and _english_numbers_added(' '.join((text, *clocks, *postcodes, *(x for _, ss in units for x in ss))), normalized):
         return 'English numbers in Malay text'
     return None
 
 
 async def llm_normalize(text, base_url=None, api_key=None, model=None, timeout=None,
-                        prompt=None, keep=(), context=()):
+                        prompt=None, keep=(), context=(), codes=()):
     """Normalize `text` via the OpenAI-compatible endpoint, with the caller's `prompt`
     (see build_messages) if given. `context`: the texts of the call's earlier turns
     (interleave history), for a text whose own words cannot tell its language. Raises LLMNormalizerError on any failure, including a
-    reply rejected_reason() refuses (`keep` goes there); callers decide whether to fall back
+    reply rejected_reason() refuses (`keep` goes there) and one that does not say `codes`
+    (dictation.dictation_words) digit by digit, also with a `prompt`; callers decide whether to fall back
     to the rule-based path."""
     base_url = (OPENAI_BASE_URL if base_url is None else base_url).rstrip('/')
     api_key = OPENAI_API_KEY if api_key is None else api_key
@@ -1084,7 +1112,9 @@ async def llm_normalize(text, base_url=None, api_key=None, model=None, timeout=N
     reason = rejected_reason(text, normalized, prompt, keep, [s for _, s in clock_readings(text)],
                              number_language(text, context),
                              [s for _, s in postcode_readings(text, context)] if not prompt else (),
-                             unit_readings(text, context))
+                             unit_readings(text, context), prompt_language(prompt))
+    if not reason and codes and code_changed(codes, normalized):
+        reason = 'code not read digit by digit'
     if reason:
         raise LLMNormalizerError(f'rejected reply ({reason}): {normalized[:500]!r}')
     return normalized

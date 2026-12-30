@@ -1,0 +1,157 @@
+"""Codes, spelled letters and symbols (app/dictation.py). No GPU, no network:
+
+    uv run --with aiohttp --with pytest pytest tests/test_dictation.py -v
+"""
+
+import asyncio
+import json
+import os
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+import pytest
+
+from app import llm_normalizer
+from app.dictation import code_changed, dictation_words
+from app.spoken_normalizer import normalize as spoken_normalize
+
+# what a voice agent sends with every request of a call
+PROMPT = ('This is a phone call in English. A house number in an address is read in pairs '
+          '(1835 is eighteen thirty-five). Account and reference numbers are read digit by digit.')
+
+
+def run(text, context=(), prompt=None):
+    codes = []
+    return dictation_words(text, context, codes, prompt), codes
+
+
+@pytest.mark.parametrize('prompt', [None, PROMPT])
+@pytest.mark.parametrize('text, out, codes', [
+    ('Is it 6937?', 'Is it 6 9 3 7?', ['6937']),
+    ('6937.', '6 9 3 7.', ['6937']),
+    ('Just to confirm, 6937?', 'Just to confirm, 6 9 3 7?', ['6937']),
+    ('Okay, 116.', 'Okay, 1 1 6.', ['116']),
+    ('You said 116, is that right?', 'You said 1 1 6, is that right?', ['116']),
+    ('One one six, or 116?', 'One one six, or 1 1 6?', ['116']),
+    ('Baik, 6937.', 'Baik, 6 9 3 7.', ['6937']),
+    ('Adakah ia 6937?', 'Adakah ia 6 9 3 7?', ['6937']),
+    ('Thank you. Is it 6937? Please hold.', 'Thank you. Is it 6 9 3 7? Please hold.', ['6937']),
+    ('We have 6937 as the last four digits.', 'We have 6 9 3 7 as the last four digits.', ['6937']),
+    ('Empat digit terakhir akaun ialah 6937.', 'Empat digit terakhir akaun ialah 6 9 3 7.', ['6937']),
+    ('Is it the account at Jalan Mawar, ending with 6937 or ending in 1500?',
+     'Is it the account at Jalan Mawar, ending with 6 9 3 7 or ending in 1 5 0 0?', ['6937', '1500']),
+    ('Terdapat 2 akaun, berakhir dengan 0005 dan 1234.', 'Terdapat 2 akaun, berakhir dengan 0 0 0 5 dan 1 2 3 4.', ['0005', '1234']),
+    ('There are 3 accounts, ending with 0005, 1234 and 6937.',
+     'There are 3 accounts, ending with 0 0 0 5, 1 2 3 4 and 6 9 3 7.', ['0005', '1234', '6937']),
+    ('So that is 1-1-6, correct?', 'So that is 1 1 6, correct?', ['116']),
+])
+def test_unlabelled_code_is_read_digit_by_digit(text, out, codes, prompt):
+    assert run(text, prompt=prompt) == (out, codes)
+
+
+@pytest.mark.parametrize('text', [
+    'Your bill is RM6,937.00, due on 11/06/2027.',
+    'Bil anda RM116 perlu dibayar sebelum 3:30 petang.',
+    'Is it RM116?', 'Is it RM 116?', 'Is it 116.50?', 'Is it 1,168?', 'Is it 116%?',
+    'There are 116 customers in 2027.',
+    'Please call 1300-88-1222 or 019-2222 2222.',
+    'The appointment is on 5/12 at 10:30 am.',
+    'Is it 10:30?', 'Is it 2027?', 'Is it 500?', 'Is it 12?', 'Is it 1500?',
+    'Your address is 1835, Jalan Mawar, 40150 Shah Alam.',
+    'Is your house number 1835?', 'Nombor rumah anda 1835, betul?',
+    'Is it 17-1, Jalan Mawar?', 'Is it 3-1-6, Jalan Mawar?',
+    'Your plan is 500Mbps for RM129.',
+    'The last four digits are for RM116.', 'The last digits of the address, 1835 Jalan Mawar.',
+    'Thank you . Please hold .', 'The offer ends in 2027 and costs RM116.',
+    'The offer ends in 2027.', 'Promosi berakhir 2027.',
+    'Is it invoice no. 4471?', 'Is it 019-2222 2222?', 'Nombor saya 012-345 6789.', 'Is it 1300 88 1222?',
+    'Your order number is 2401023344556.',
+    'It takes 3-5 days.', 'Wi-Fi 6 and e-mel, a T-shirt or an x-ray.',
+    'Puan boleh memohon melalui emel ke help@unifi.com.my.',
+    'Is it john.tan-88@hotmail.com?',
+    'Ali alias Abu.', 'Semak di unifi.com.my.', 'Semak di speedtest titik contoh titik com titik my.',
+    'Sila lihat palang merah itu.', 'Look at the screen. Come at 5.',
+    '是6937吗？', '6937 சரியா?', '',
+])
+@pytest.mark.parametrize('prompt', [None, PROMPT])
+def test_everything_else_is_left_alone(text, prompt):
+    assert run(text, prompt=prompt) == (text, [])
+
+
+def test_the_call_says_what_an_unlabelled_number_is():
+    assert run('Is it 1835?', ['What is your house number?'])[1] == []
+    assert run('1835, betul?', ['Boleh saya dapatkan alamat rumah anda?'])[1] == []
+    assert run('What is your house number? 1835?')[1] == []
+    assert run('Is it 116?', ['Your balance is one hundred ringgit.'])[1] == []
+    # a code cue decides for a year-like and a round number too, and the newest cue wins
+    assert run('Is it 2027?', ['What are the last four digits?'])[1] == ['2027']
+    assert run('Is it 1500?', ['Your address is Jalan Mawar.', 'Which account is it?'])[1] == ['1500']
+    assert run('Is it 1835?', ['Which account is it?', 'What is your house number?'])[1] == []
+
+
+def test_a_prompt_about_this_number_is_the_callers_to_decide():
+    assert run('Is it 6937?', prompt='This is a price in ringgit.') == ('Is it 6937?', [])
+
+
+@pytest.mark.parametrize('text, out', [
+    # Malay too: "at" and "dot"
+    ('Baik, saya sebut perlahan: h-e-l-p palang u-n-i-f-i titik c-o-m titik m-y.',
+     'Baik, saya sebut perlahan: help at unifi dot com dot my.'),
+    ('h-e-l-p @ u-n-i-f-i . c-o-m . m-y', 'help at unifi dot com dot my'),
+    ('h-e-l-p@u-n-i-f-i.c-o-m.m-y.', 'help at unifi dot com dot my.'),
+    ('H-E-L-P, at, U-N-I-F-I, dot, C-O-M, dot, M-Y', 'help at unifi dot com dot my'),
+    ('Emel ke help alias unifi titik com titik my.', 'Emel ke help at unifi dot com dot my.'),
+    ('help palang unifi titik com titik my, betul?', 'help at unifi dot com dot my, betul?'),
+    # a customer's own spelling stays letter by letter
+    ('Emel anda a-i-n-a palang g-m-a-i-l titik c-o-m, betul?', 'Emel anda a i n a at g m a i l dot com, betul?'),
+    ('T S 1 8 @ y o p m a i l . c o m', 'T S 1 8 at y o p m a i l dot com'),
+    ('r-a-h-m-a-n', 'r a h m a n'),
+])
+def test_dictated_address(text, out):
+    assert run(text)[0] == out
+
+
+@pytest.mark.parametrize('text, out, codes', [
+    ('Your user ID is aina_88, correct?', 'Your user ID is aina underscore 8 8, correct?', ['88']),
+    ('Emel anda aina_rahman@gmail.com, betul?', 'Emel anda aina underscore rahman at gmail dot com, betul?', []),
+    ('Emel puan ialah siti.nur_88@yahoo.com.', 'Emel puan ialah siti dot nur underscore 8 8 at yahoo dot com.', ['88']),
+    ('a-i-n-a _ 8-8 @ gmail . com', 'a i n a underscore 8 8 at gmail dot com', ['88']),
+    ('Ada _ dalam emel anda?', 'Ada underscore dalam emel anda?', []),
+    ('Is it a . or a _ ?', 'Is it a dot or a underscore ?', []),
+    ('Your login is siti.nur.', 'Your login is siti dot nur.', []),
+    ('ID pengguna anda ialah siti.nur88, betul?', 'ID pengguna anda ialah siti dot nur 8 8, betul?', ['88']),
+    ('Your ID is aina.rahman88@unifi, correct?', 'Your ID is aina dot rahman 8 8 at unifi, correct?', ['88']),
+    ('Fill in ____ here.', 'Fill in ____ here.', []),
+])
+def test_symbols(text, out, codes):
+    assert run(text) == (out, codes)
+
+
+def test_code_changed():
+    assert code_changed(['6937'], 'Is it sixty nine thirty seven?')
+    assert code_changed(['116'], 'Okay, eleven six.')
+    assert code_changed(['116'], 'one six one')
+    assert code_changed(['88'], 'aina underscore eighty eight')
+    assert code_changed(['6937', '116'], 'one one six, six nine three seven')
+    for reply in ('six nine three seven', 'enam sembilan tiga tujuh', '六九三七', 'six, nine, three, seven'):
+        assert not code_changed(['6937'], f'Is it {reply}?')
+    assert not code_changed(['88'], 'double eight')
+    assert not code_changed(['2204'], 'two two oh four')
+    assert not code_changed([], 'eleven six')
+
+
+def test_the_reply_is_rejected_with_a_prompt_too(monkeypatch):
+    class Reply:
+        status = 200
+        async def text(self):
+            return json.dumps({'choices': [{'message': {'content': '{"normalized": "Is it sixty nine thirty seven?"}'}}]})
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): pass
+    monkeypatch.setattr(llm_normalizer.aiohttp.ClientSession, 'post', lambda *a, **k: Reply())
+    with pytest.raises(llm_normalizer.LLMNormalizerError, match='digit by digit'):
+        asyncio.run(llm_normalizer.llm_normalize('Is it 6 9 3 7?', 'http://x', 'k', 'm', prompt=PROMPT, codes=['6937']))
+
+
+def test_the_fallback_reads_the_code_too():
+    assert spoken_normalize('Is it 6 9 3 7?') == 'Is it six nine three seven?'
+    assert spoken_normalize('Adakah ia 1 1 6?') == 'Adakah ia satu satu enam?'

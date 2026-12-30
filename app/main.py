@@ -25,7 +25,9 @@ from app.normalizer import load as load_normalizer, to_cardinal
 from app.normalizer.chinese import normalize_chinese, is_chinese_dominant, CJK_RE, KANA_RE
 from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, phone_words, plain_capitals,
                                 parent_words, mail_words, date_words, names_in_capitals, sayable_capitals, voice_spelling,
-                                LLMNormalizerError, NormalizerMode, fallback_language)
+                                LLMNormalizerError, NormalizerMode, fallback_language, prompt_language, code_words,
+                                sentence_language)
+from app.dictation import dictation_words
 from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
 from app import metrics
@@ -1949,8 +1951,12 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                 spans = []        # product names spelled out here; the LLM must keep them
                 s = _pre_normalize(data.input, spans)
                 prompt = (data.prompt or '').strip() or None
-                if prompt is None:        # an IC and a/l are read by rule; a caller's prompt may differ
-                    s = date_words(phone_words(ic_words(s, context, spans), context, spans), context)
+                call = prompt_language(prompt)        # an agent's prompt says "a phone call in Malay"
+                codes = []        # digit runs written one digit at a time; the reply must say them so
+                s = code_words(dictation_words(s, context, codes, prompt), codes, call)
+                if prompt is None or call:        # read by rule; any other prompt may want it differently
+                    if call != 'zh':              # the rules have no Chinese words: the LLM reads those
+                        s = date_words(phone_words(ic_words(s, context, spans, call), context, spans, call), context, call)
                     s = parent_words(sayable_capitals(names_in_capitals(plain_capitals(s))), spans)
                 if LLM_NORMALIZER_SKIP_PLAIN and not needs_normalization(s):
                     # Plain words only: the LLM would hand this back unchanged, so give
@@ -1980,7 +1986,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                         'llm.timeout_s': OPENAI_TIMEOUT,
                         'llm.prompt_chars': len(prompt or ''),
                     }):
-                        s = await llm_normalize(s, prompt=prompt, keep=spans, context=context)
+                        s = await llm_normalize(s, prompt=prompt, keep=spans, context=context, codes=codes)
                     logging.info(f'out from llm normalizer: {s}'
                                  + (f' (prompt: {prompt!r})' if prompt else ''))
                     s = _post_normalize(voice_spelling(s))
@@ -1992,7 +1998,9 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     logging.warning(f'llm normalizer failed, falling back to the spoken normalizer: {e}')
                     tracing.set_attributes(sp, {'normalizer.fallback': 'error'})
                     # a chunk that cannot tell its language takes the call's, as it did for the LLM
-                    s = _post_normalize(voice_spelling(mail_words(spoken_normalize(s, fallback_language(s, context)))))
+                    lang = fallback_language(s, context, call)
+                    s = code_words(s, codes, lang or sentence_language(s, context))
+                    s = _post_normalize(voice_spelling(mail_words(spoken_normalize(s, lang))))
                     tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                     return s
         with tracing.span('normalize.rule'):

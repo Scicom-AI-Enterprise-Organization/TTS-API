@@ -576,7 +576,7 @@ def test_repeat_playout_reserve(api, monkeypatch, crossfade, run):
 @pytest.mark.parametrize("reject", [False, True], ids=["accepted", "changed-digit"])
 def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     """Exercise the real reply check and fallback. Only the two model calls are faked."""
-    from app import llm_normalizer as norm, rules, sentence_split
+    from app import dictation, llm_normalizer as norm, rules, sentence_split
     from app.spoken_normalizer import normalize
 
     raw = "Your full name is NAVIN A/L SURESH, IC 900101-01-1234, phone 019-2222 2222, fee RM5."
@@ -594,10 +594,12 @@ def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     monkeypatch.setattr(norm, "OPENAI_MODEL_NAME", "test")
     for name in ("NormalizerMode", "LLMNormalizerError", "needs_normalization", "ic_words",
                  "phone_words", "date_words", "plain_capitals", "names_in_capitals",
-                 "sayable_capitals", "parent_words", "voice_spelling", "mail_words", "fallback_language"):
+                 "sayable_capitals", "parent_words", "voice_spelling", "mail_words", "fallback_language",
+                 "prompt_language", "code_words", "sentence_language"):
         api[name] = getattr(norm, name)
     for name in ("sanitize_markdown", "product_names", "before_replace_mapping", "replace_mapping"):
         api[name] = getattr(rules, name)
+    api["dictation_words"] = dictation.dictation_words
     api.update(OPENAI_BASE_URL=norm.OPENAI_BASE_URL, OPENAI_MODEL_NAME=norm.OPENAI_MODEL_NAME,
                LLM_NORMALIZER_SKIP_PLAIN=True, LLM_NORMALIZER_RULE_FIRST=False,
                llm_normalize=AsyncMock(wraps=norm.llm_normalize), spoken_normalize=normalize,
@@ -615,7 +617,7 @@ def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     seen = []
     out = asyncio.run(request(api, source(seen), text=raw, llm=True, hop=.75))
     api["llm_normalize"].assert_awaited_once_with(
-        prefix + "RM5.", prompt=None, keep=[ic, phone, "anak lelaki"], context=())
+        prefix + "RM5.", prompt=None, keep=[ic, phone, "anak lelaki"], context=(), codes=[])
     response.text.assert_awaited_once()
     assert out["normalized"] == expected
     assert budget_inputs and set(budget_inputs) == {expected}
