@@ -21,6 +21,7 @@ EN, MS = _DIGITS['en'], _DIGITS['ms']
     # a phone number arrives already in groups
     ('Please call zero one nine, seven seven seven, seven seven seven seven for help.',
      'Please call zero one nine, triple seven, double seven, double seven for help.'),
+    ('Is it zero one nine, two two two two, two two two two?', 'Is it zero one nine, triple two, triple two, double two?'),
     ('It is zero one seven, seven seven seven, seven seven seven seven.', 'It is zero one seven, triple seven, double seven, double seven.'),
 ])
 def test_long_run_gets_pauses(text, out):

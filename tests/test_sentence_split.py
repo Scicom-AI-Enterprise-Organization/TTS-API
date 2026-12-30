@@ -583,7 +583,8 @@ def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     ic = "nine zero zero one zero one, zero one, one two three four"
     phone = "zero one nine, two two two two, two two two two"
     prefix = f"Your full name is Navin anak lelaki Suresh, IC {ic}, phone {phone}, fee "
-    expected = prefix + ("five ringgit." if reject else "five Malaysian ringgit.")
+    spoken = prefix.replace(phone, "zero one nine, triple two, triple two, double two")      # run_pauses(), the last step
+    expected = spoken + ("five ringgit." if reject else "five Malaysian ringgit.")
     reply = (prefix + "five Malaysian ringgit").replace("three four", "three six" if reject else "three four")
     content = json.dumps({"normalized": reply})
     response = NS(status=200, text=AsyncMock(return_value=json.dumps(
@@ -595,7 +596,7 @@ def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     for name in ("NormalizerMode", "LLMNormalizerError", "needs_normalization", "ic_words",
                  "phone_words", "date_words", "plain_capitals", "names_in_capitals",
                  "sayable_capitals", "parent_words", "voice_spelling", "mail_words", "fallback_language",
-                 "prompt_language", "code_words", "sentence_language"):
+                 "prompt_language", "code_words", "sentence_language", "quoted_monthly_bill"):
         api[name] = getattr(norm, name)
     for name in ("sanitize_markdown", "product_names", "before_replace_mapping", "replace_mapping"):
         api[name] = getattr(rules, name)

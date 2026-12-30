@@ -946,7 +946,7 @@ def run_pauses(text):
             words = words[n:]
         before = m.group('before')
         return (before.rstrip() + ', ' if before else '') + ', '.join(parts) + (', ' if m.group('after') else '')
-    text = _GROUPED_RUN.sub(lambda m: ', '.join(_triples(g.split()) for g in m.group(0).split(', ')), text)
+    text = _GROUPED_RUN.sub(lambda m: _triples(m.group(0).replace(',', '').split()), text)
     return _LONG_RUN.sub(spoken, text)
 
 
