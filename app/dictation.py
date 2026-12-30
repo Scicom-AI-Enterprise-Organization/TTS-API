@@ -48,6 +48,15 @@ _LONE = re.compile(r'(?<![^\s"\'(])_(?![^\s"\'),.?!])')
 _LOGIN = re.compile(r'(?i)(?<![a-z])((?:login|log in|username|user ?name|user id|id pengguna|nama pengguna)(?: (?:id|name|is|ialah|adalah|anda|awak|puan|encik|you have|now))*:? )'
                     r'(?=[a-z0-9.]*[a-z])([a-z0-9]+(?:\.[a-z0-9]+)+)(?![\w@/-])')
 
+# --- a slash in a menu or button name: "View/Pay Bill" stayed "/" 8 times in 8 with an agent's prompt, and
+# the voice said it as it liked. A name: Capitalized/Capitalized, in quotes, after a word like "tap", or with
+# a capitalized word after it. "and/or", "cash/card", units, dates, fractions and web addresses are not.
+_MENU_SLASH = re.compile(r'(?<![\w./@:&-])[A-Z][a-z]+(?:/[A-Z][a-z]+)+(?![\w/@-])(?!\.\w)')
+_MENU_CUE = re.compile(r'(?i)(?<![a-z])(?:tap|press|click|select|choose|open|go to|menu|button|tab|screen|section|page|'
+                       r'tekan|klik|pilih|buka|pergi ke|butang|skrin|bahagian|halaman)(?![a-z])')
+_DAY_OR_MONTH = re.compile(r'(?i)(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|isnin|selasa|rabu|'
+                           r'khamis|jumaat|sabtu|ahad|mac|mei|ogos|okt|dis)[a-z]*')
+
 # --- a number with nothing around it that says what it is
 _NUMBER = re.compile(r'(?<![\w.,/@#%+&=:$-])(?<!\d )\d{3,8}(?![\w/@%-])(?![.,:]\d)(?! \d)')    # not a phone's last group
 _SENTENCE_END = re.compile(r'((?<=[.?!;])(?<!\b[Nn]o\.)(?<!\b[DMdm]r\.)(?<!\bref\.)(?<!\bacc\.)\s+)')
@@ -112,6 +121,15 @@ def _dictated(m):
     return f'{local} at {domain}{tld}'
 
 
+def _menu_slash(m):
+    if any(_DAY_OR_MONTH.fullmatch(p) for p in m.group(0).split('/')):
+        return m.group(0)
+    before, after = re.split(r'[.?!;]\s', m.string[:m.start()])[-1], m.string[m.end():]
+    if not (before[-1:] in '"\'“‘' and before or _MENU_CUE.search(before) or re.match(r' [A-Z][a-z]', after)):
+        return m.group(0)
+    return m.group(0) if _ADDRESS_RE.search(m.string) else m.group(0).replace('/', ' slash ')
+
+
 def dictation_words(text, context=(), codes=None, prompt=None):
     """`text` with codes, spelled letters and symbols written the way they are said (module
     docstring). `context`: the call's earlier turns, oldest first. Every digit run spelled here is
@@ -150,6 +168,8 @@ def dictation_words(text, context=(), codes=None, prompt=None):
     text = _LONE.sub('underscore', text)
     text = _LONE_DOT.sub('dot', text)
     text = _LOGIN.sub(lambda m: m.group(1) + _spell_token(m.group(2), codes), text)
+
+    text = _MENU_SLASH.sub(_menu_slash, text)
 
     if prompt and not _DIGIT_BY_DIGIT.search(prompt):
         return text

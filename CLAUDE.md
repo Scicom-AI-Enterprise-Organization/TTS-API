@@ -233,7 +233,8 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   still picks the language, and `code_changed()` rejects a reply without those digits, also with a `prompt`. The call's
   earlier turns decide what an unlabelled number is (after "house number?" it stays a house number); with no cue, a year or a
   round number is left alone. Spelled runs lose their dashes ("h-e-l-p", "1-1-6"), a dictated email gets "at" and "dot" in
-  Malay too (not "palang" / "titik"; websites keep "titik"), and "_" is always "underscore". Live, 20 runs a line: every
+  Malay too (not "palang" / "titik"; websites keep "titik"), "_" is always "underscore", and the slash in a menu name
+  ("View/Pay Bill") is always said: with the agent's prompt it reached the voice as "/", 8 of 8. Live, 20 runs a line: every
   ticket line right, none of the 497 truth-set inputs changed. `tests/test_dictation.py`.
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
