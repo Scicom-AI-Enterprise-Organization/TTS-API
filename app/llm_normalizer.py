@@ -688,6 +688,50 @@ def code_words(text, codes, lang):
                   if m.group(0).replace(' ', '') in codes else m.group(0), text)
 
 
+# An amount in ringgit is read here too in a call with a voice agent's prompt. The prompt asks for account and
+# reference numbers digit by digit, and the LLM sometimes read a price that way: "Yuran monthly Puan ialah RM189."
+# -> "satu lapan sembilan ringgit", "RM129" -> "satu dua puluh sembilan ringgit" (a caller's bill; live, 2026-12-30,
+# TMI-199). 17 amounts in 11 sentences, twice each: 27 of 238 Malay and 11 of 136 English readings were off, most of
+# them digit by digit. Without a prompt the same lines were right, so nothing changes there.
+_RM_AMOUNT = r'(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?(?!\d|[.,]\d)'
+_AMOUNT_BEFORE = r'(?<![\w.,/@#=&%+?-])(?<!\d [-–—])(?<!\d [-–—] )'
+_NO_MULTIPLE = r'(?! ?(?:million|juta|billion|bilion|ribu|thousand|k|m|bn)(?![a-z]))'
+_RINGGIT = re.compile(
+    rf'(?i){_AMOUNT_BEFORE}(?:'
+    rf'(?:RM|MYR) ?{_RM_AMOUNT}{_NO_MULTIPLE}(?: ringgit(?![a-z]))?(?: ?[-–—] ?(?:(?:RM|MYR) ?)?{_RM_AMOUNT}{_NO_MULTIPLE}(?: ringgit(?![a-z]))?)?'
+    rf'|{_RM_AMOUNT} ?ringgit(?![a-z])(?: ((?:dan |and )?)(\d{{1,2}}) sen(?![a-z]))?'
+    r')(?![\w@%-]|/\d)')
+_RANGE_WORD = {'en': 'to', 'ms': 'hingga'}
+
+
+def ringgit_words(text, lang, spans=None):
+    """"RM129", "129 ringgit", "136 ringgit 75 sen" and "RM50-RM100" in words of `lang` ('en' or 'ms', the
+    language of the call), as the LLM writes them when it is right. Left to the LLM: an amount under one
+    ringgit, "RM1.2 juta", "RM50k", and any other language. `spans` gets each reading (rejected_reason's `keep`)."""
+    if lang not in _RANGE_WORD or not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
+        return text
+    from app.spoken_normalizer.numbers import cardinal      # no dependencies, but not needed to import this module
+
+    def words(n):
+        return cardinal(int(n), lang).replace('-', ' ')
+
+    def amount(whole, sen):
+        whole, sen = int(whole.replace(',', '')), int((sen or '0').ljust(2, '0'))
+        return whole and f'{words(whole)} ringgit' + (f' {words(sen)} sen' if sen else '')
+
+    def spoken(m):
+        whole, sen, whole2, sen2, said, said_sen, joined, more_sen = m.groups()
+        first = amount(whole or said, sen or said_sen)
+        second = amount(whole2, sen2) if whole2 else None
+        if not first or (whole2 and not second) or (more_sen and said_sen):
+            return m.group(0)
+        out = first + (f' {_RANGE_WORD[lang]} {second}' if second else '') + (f' {joined}{words(more_sen)} sen' if more_sen else '')
+        if spans is not None:
+            spans.append(out)
+        return out
+    return _RINGGIT.sub(spoken, text)
+
+
 # A phone number written in groups is spelled out by rule too, with a pause between its groups:
 # 019-2222 2222 -> "zero one nine, two two two two, two two two two". Over 80 made-up numbers
 # with repeated digits (2026-12-28) the LLM wrote a digit too many or too few in 5, and in one

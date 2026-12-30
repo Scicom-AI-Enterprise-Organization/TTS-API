@@ -32,7 +32,7 @@ from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capit
     number_language,
     context_language,
     fallback_language,
-    quoted_monthly_bill,
+    ringgit_words, quoted_monthly_bill,
     postcode_readings,
     unit_readings,
     unit_hint,
@@ -787,6 +787,47 @@ class TestRejectedReason:
 
 
 LIVE_READY = all(os.environ.get(k) for k in ('OPENAI_BASE_URL', 'OPENAI_API_KEY', 'OPENAI_MODEL_NAME'))
+
+
+class TestRinggitWords:
+    """With an agent's prompt the LLM read "RM189" as "satu lapan sembilan ringgit" (TMI-199)."""
+
+    @pytest.mark.parametrize('text, lang, out', [
+        ('Yuran monthly Puan ialah RM129.', 'ms', 'Yuran monthly Puan ialah seratus dua puluh sembilan ringgit.'),
+        ('Bil Puan RM189 sebulan.', 'ms', 'Bil Puan seratus lapan puluh sembilan ringgit sebulan.'),
+        ('Pakej ini 129 ringgit monthly, Puan.', 'ms', 'Pakej ini seratus dua puluh sembilan ringgit monthly, Puan.'),
+        ('RM136.75. Betul ya?', 'ms', 'seratus tiga puluh enam ringgit tujuh puluh lima sen. Betul ya?'),
+        ('136 ringgit 75 sen', 'ms', 'seratus tiga puluh enam ringgit tujuh puluh lima sen'),
+        ('189 ringgit dan 50 sen', 'ms', 'seratus lapan puluh sembilan ringgit dan lima puluh sen'),
+        ('Yuran monthly 1129 ringgit.', 'ms', 'Yuran monthly seribu seratus dua puluh sembilan ringgit.'),
+        ('RM1,250.50', 'ms', 'seribu dua ratus lima puluh ringgit lima puluh sen'),
+        ('RM129-RM189 sebulan', 'ms', 'seratus dua puluh sembilan ringgit hingga seratus lapan puluh sembilan ringgit sebulan'),
+        ('Pakej RM189/bulan', 'ms', 'Pakej seratus lapan puluh sembilan ringgit/bulan'),
+        ('That plan is 189 ringgit a month.', 'en', 'That plan is one hundred eighty nine ringgit a month.'),
+        ('RM59.90, right?', 'en', 'fifty nine ringgit ninety sen, right?'),
+    ])
+    def test_amount_in_words(self, text, lang, out):
+        spans = []
+        assert ringgit_words(text, lang, spans) == out
+        assert spans and all(x in out for x in spans)
+
+    @pytest.mark.parametrize('text', [
+        'RM1.2 juta', 'RM50k', 'RM 5 ribu', 'RM0.50', 'RM0', 'RM12.345', 'ID-RM129', '5-10 ringgit', 'RM129%',
+        'Akaun 1052345678', 'Unit 12-3', 'Is it 6937?', '余额还剩RM50',
+    ])
+    def test_left_alone(self, text):
+        assert ringgit_words(text, 'ms') == text
+
+    @pytest.mark.parametrize('lang', [None, 'zh'])
+    def test_only_in_a_malay_or_english_call(self, lang):
+        assert ringgit_words('Yuran RM129.', lang) == 'Yuran RM129.'
+
+    def test_a_code_next_to_an_amount_is_still_a_code(self):
+        from app.dictation import dictation_words
+        prompt, codes = 'This is a phone call in Malay. Account and reference numbers are read digit by digit.', []
+        s = ringgit_words('6937, betul? Yuran 1129 ringgit.', 'ms')
+        assert dictation_words(s, (), codes, prompt) == '6 9 3 7, betul? Yuran seribu seratus dua puluh sembilan ringgit.'
+        assert codes == ['6937']
 
 
 class TestMonthlyBill:

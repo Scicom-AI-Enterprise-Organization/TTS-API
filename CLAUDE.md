@@ -246,6 +246,10 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   said a wrong number of digits in 23 % (en) and 16 % (ms) of 400 takes each, with one 8 % and 6 %, with "triple, double" 0.2 %.
   Blind, one listener, 10 numbers: "triple, double" easiest in 5 of 5 English ones, the comma in 4 of 5 Malay ones. Do not count
   long runs with Whisper: it writes six digits for a correct seven. `tests/test_run_pauses.py`.
+- `ringgit_words()` (`app/llm_normalizer.py`): **amounts in ringgit are read by rule in a call with an agent's prompt**, Malay or
+  English (2026-12-30, TMI-199). That prompt has codes read digit by digit, and the LLM did it to prices: "RM189" -> "satu lapan
+  sembilan ringgit". 17 amounts in 11 sentences, twice each, live LLM: 36 of 374 readings off before, 0 after. Not touched: no
+  prompt, Chinese calls, amounts under one ringgit, "RM1.2 juta", "RM50k".
 - `quoted_monthly_bill()` (`app/llm_normalizer.py`): **"Monthly Bill", the name on the screen, goes in quotes in a Malay reply** (2026-12-30).
   The voice slides from "month" towards "moon" there. First vowel by formants, live voice, nearer to "moon": 24 of 60 takes as written,
   0 of 60 in quotes; same pauses, 0.15 s longer, same transcript. **Only this name:** quotes make a plain "yuran monthly" worse
