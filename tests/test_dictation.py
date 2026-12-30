@@ -127,6 +127,30 @@ def test_symbols(text, out, codes):
     assert run(text) == (out, codes)
 
 
+@pytest.mark.parametrize('prompt', [None, PROMPT])
+@pytest.mark.parametrize('text, out', [
+    ('Tap View/Pay Bill in the app.', 'Tap View slash Pay Bill in the app.'),
+    ('Go to "View/Pay Bill" and choose your account.', 'Go to "View slash Pay Bill" and choose your account.'),
+    ('You will find it under View/Pay Bill.', 'You will find it under View slash Pay Bill.'),
+    ('Sila tekan View/Pay Bill dalam aplikasi.', 'Sila tekan View slash Pay Bill dalam aplikasi.'),
+    ('Tekan butang Settings/Profile.', 'Tekan butang Settings slash Profile.'),
+    ('It says "Login/Register".', 'It says "Login slash Register".'),
+])
+def test_a_slash_in_a_menu_name_is_always_said(text, out, prompt):
+    assert run(text, prompt=prompt) == (out, [])
+
+
+@pytest.mark.parametrize('text', [
+    'Bring your IC and/or passport.', 'You can pay by cash/card.', 'He/she can call us.', 'He/She can call us.',
+    'Speed is 100Mbps/50Mbps.', 'The date is 5/12.', 'It is 1/2 of the price.', 'RM129/month.', 'RM129/bulan.',
+    'Available 24/7.', 'Go to unifi.com.my/support.', 'Go to https://unifi.com.my/View/Pay for more.',
+    'Support is Mon/Wed/Fri.', 'Choose Monday/Tuesday.', 'Tap the TCP/IP option.', 'Kavitha a/p Rajendran',
+    'NAVIN A/L SURESH', 'Pilih alamat Jalan Mawar/Melur Indah.', 'Kredit/Debit.',
+])
+def test_other_slashes_are_left_alone(text):
+    assert run(text) == (text, [])
+
+
 def test_code_changed():
     assert code_changed(['6937'], 'Is it sixty nine thirty seven?')
     assert code_changed(['116'], 'Okay, eleven six.')
