@@ -95,6 +95,8 @@ _QUANTITY = re.compile(
 _AFTER_CODE = re.compile(
     r'(?i)\s*(?:$|[,.;?!"\')]|(?:in|on|for|from|with|as|is|was|and|or|to|again|please|right|correct|here|under|'
     r'dalam|pada|untuk|dari|daripada|dengan|sebagai|ialah|adalah|dan|atau|ya|betul|kan|di|ini|itu|tadi|semula|lagi|tidak|tak)(?![a-z]))')
+_CLOCK = re.compile(r'(?:[01]\d|2[0-3])[0-5]\d')
+_CLOCK_CUE = re.compile(r"(?i)(?<![a-z])(?:pukul|jam|time|masa|waktu|hours?|hrs|o'clock|flight|penerbangan|berlepas|tiba|depart\w*|arriv\w*|appointment|temu janji|slot)(?![a-z])")
 _TWO_PAIRS = re.compile(r'(?<![\w.,/:-])(\d\d)-(\d\d)(?![\w/:-])(?!\.\d)')         # "Okay, 53-63."
 
 
@@ -211,6 +213,7 @@ def dictation_words(text, context=(), codes=None, prompt=None):
                     c.group('code') and not _ENDING_WORD.fullmatch(c.group('code')) for c in _CUE.finditer(part)):
                 ending = None                   # "the offer ends in 2027"
             wide = (prompt and len(m.group(0)) > 3 and not any(c.group('other') for c in _CUE.finditer(part))
+                    and not (_CLOCK.fullmatch(m.group(0)) and _CLOCK_CUE.search(part))
                     and _AFTER_CODE.match(m.string, m.end()) and not _QUANTITY.search(m.string[:m.start()].rstrip()))
             if last or ending or (bare or wide) and _is_code(m.group(0), turns, others):
                 return _spaced(m.group(0), codes)
