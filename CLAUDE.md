@@ -215,6 +215,10 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   Malay too (not "palang" / "titik"; websites keep "titik"), "_" is always "underscore", and the slash in a menu name
   ("View/Pay Bill") is always said: with the agent's prompt it reached the voice as "/", 8 of 8. Live, 20 runs a line: every
   ticket line right, none of the 497 truth-set inputs changed. `tests/test_dictation.py`.
+- `quoted_monthly_bill()` (`app/llm_normalizer.py`): **"Monthly Bill", the name on the screen, goes in quotes in a Malay reply** (2026-12-30).
+  The voice slides from "month" towards "moon" there. First vowel by formants, live voice, nearer to "moon": 24 of 60 takes as written,
+  0 of 60 in quotes; same pauses, 0.15 s longer, same transcript. **Only this name:** quotes make a plain "yuran monthly" worse
+  (1 of 40 -> 10 of 40). Whisper writes "monthly" either way, even for a deliberate "moonthly", so it cannot check this.
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
   lakhs below 10⁷, `ta_attach()` glues case suffixes: 2024ல் → …நான்கில்), `lang.py` (script → zh/ta;

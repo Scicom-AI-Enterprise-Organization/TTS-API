@@ -238,6 +238,20 @@ def sentence_language(text, context=()):
     return context_language(context)
 
 
+# The voice slides from "month" towards "moon" when the bill tab's name stands in a Malay reply
+# (a caller's test heard "Munthly bill", 2026-12-22). The live voice, "Pada tab Monthly Bill, tekan
+# View Bill ...", first vowel nearer to "moon" than to "month": 24 of 60 takes as written, 0 of 60
+# in quotes, no added pause. Only this name: quotes make a plain "yuran monthly" worse (1 -> 10 of 40).
+_MONTHLY_BILL = re.compile(r"""(?<![\w"'“‘-])(?:Monthly Bill|MONTHLY BILL)(?![\w"'”’-])""")
+
+
+def quoted_monthly_bill(text, context=()):
+    """`Monthly Bill`, the name on the screen, in quotes when the reply is Malay (sentence_language)."""
+    if not text or 'monthly bill' not in text.lower() or sentence_language(text, context) != 'ms':
+        return text
+    return _MONTHLY_BILL.sub('"Monthly Bill"', text)
+
+
 def fallback_language(text, context=()):
     """The language to hand the spoken normalizer when the LLM fails: the conversation's
     (context_language) for a Latin-script text whose own words cannot tell, else None (it

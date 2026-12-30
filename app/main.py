@@ -24,7 +24,7 @@ from huggingface_hub import hf_hub_download
 from app.normalizer import load as load_normalizer, to_cardinal
 from app.normalizer.chinese import normalize_chinese, is_chinese_dominant, CJK_RE, KANA_RE
 from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, mail_words, LLMNormalizerError,
-                                NormalizerMode, fallback_language)
+                                NormalizerMode, fallback_language, quoted_monthly_bill)
 from app.dictation import dictation_words
 from app.spoken_normalizer import normalize as spoken_normalize
 from app import tracing
@@ -1942,7 +1942,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                 # closer stand-in for what the LLM would have said (bench/normalizer_agreement.py)
                 logging.warning('llm normalizer not configured, falling back to the spoken normalizer')
                 tracing.set_attributes(sp, {'normalizer.fallback': 'unconfigured'})
-                s = _post_normalize(spoken_normalize(_pre_normalize(data.input)))
+                s = quoted_monthly_bill(_post_normalize(spoken_normalize(_pre_normalize(data.input))), context)
                 tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                 return s
             else:
@@ -1956,7 +1956,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     # the caller what that reply would have become and save the ~0.55 s
                     # round trip -- which sat entirely in front of the first audio byte.
                     logging.info('llm normalizer skipped: nothing to normalize')
-                    s = _post_normalize(mail_words(s))   # an email already spelled out
+                    s = quoted_monthly_bill(_post_normalize(mail_words(s)), context)   # an email already spelled out
                     tracing.set_attributes(sp, {'normalizer.llm_skipped': True,
                                                 'normalizer.chars_out': len(s)})
                     return s
@@ -1966,7 +1966,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     if not has_unspoken(r):
                         # the rules read every number/symbol; nothing is left for the LLM
                         logging.info('llm normalizer skipped: spoken rules covered the text')
-                        s = _post_normalize(r)
+                        s = quoted_monthly_bill(_post_normalize(r), context)
                         tracing.set_attributes(sp, {'normalizer.llm_skipped': 'rule_first',
                                                     'normalizer.chars_out': len(s)})
                         return s
@@ -1982,7 +1982,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                         s = await llm_normalize(s, prompt=prompt, keep=spans, context=context, codes=codes)
                     logging.info(f'out from llm normalizer: {s}'
                                  + (f' (prompt: {prompt!r})' if prompt else ''))
-                    s = _post_normalize(s)
+                    s = quoted_monthly_bill(_post_normalize(s), context)
                     tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                     return s
                 except LLMNormalizerError as e:
@@ -1991,7 +1991,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                     logging.warning(f'llm normalizer failed, falling back to the spoken normalizer: {e}')
                     tracing.set_attributes(sp, {'normalizer.fallback': 'error'})
                     # a chunk that cannot tell its language takes the call's, as it did for the LLM
-                    s = _post_normalize(mail_words(spoken_normalize(s, fallback_language(s, context))))
+                    s = quoted_monthly_bill(_post_normalize(mail_words(spoken_normalize(s, fallback_language(s, context)))), context)
                     tracing.set_attributes(sp, {'normalizer.chars_out': len(s)})
                     return s
         with tracing.span('normalize.rule'):
