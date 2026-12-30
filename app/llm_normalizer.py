@@ -18,6 +18,7 @@ from enum import Enum
 
 import aiohttp
 
+from app.dictation import code_changed
 from app.env import OPENAI_BASE_URL, OPENAI_API_KEY, OPENAI_MODEL_NAME, OPENAI_TIMEOUT
 from app.prompt import (SYSTEM_PROMPT, EXAMPLES, JSON_SCHEMA, CALLER_PROMPT_HEADER, CLOCK_HINT_HEADER,
                         NUMBER_LANGUAGE_HINT, POSTCODE_HINT, POSTCODE_HINT_TAIL, UNIT_HINT)
@@ -637,11 +638,12 @@ def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_la
 
 
 async def llm_normalize(text, base_url=None, api_key=None, model=None, timeout=None,
-                        prompt=None, keep=(), context=()):
+                        prompt=None, keep=(), context=(), codes=()):
     """Normalize `text` via the OpenAI-compatible endpoint, with the caller's `prompt`
     (see build_messages) if given. `context`: the texts of the call's earlier turns
     (interleave history), for a text whose own words cannot tell its language. Raises LLMNormalizerError on any failure, including a
-    reply rejected_reason() refuses (`keep` goes there); callers decide whether to fall back
+    reply rejected_reason() refuses (`keep` goes there) and one that does not say `codes`
+    (dictation.dictation_words) digit by digit, also with a `prompt`; callers decide whether to fall back
     to the rule-based path."""
     base_url = (OPENAI_BASE_URL if base_url is None else base_url).rstrip('/')
     api_key = OPENAI_API_KEY if api_key is None else api_key
@@ -703,6 +705,8 @@ async def llm_normalize(text, base_url=None, api_key=None, model=None, timeout=N
                              number_language(text, context),
                              [s for _, s in postcode_readings(text, context)] if not prompt else (),
                              unit_readings(text, context))
+    if not reason and codes and code_changed(codes, normalized):
+        reason = 'code not read digit by digit'
     if reason:
         raise LLMNormalizerError(f'rejected reply ({reason}): {normalized[:500]!r}')
     return normalized

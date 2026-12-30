@@ -206,6 +206,14 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   instance, prod LM, interleave on, phonemes): Malay call 6/6 "dua puluh satu ... enam kosong
   kosong kosong kosong", English call 6/6 "twenty one ... six zero zero zero zero" (the LLM
   answers in Malay there, the check rejects it, the fallback reads English).
+- `app/dictation.py`: **codes, spelled letters and symbols, before the LLM** (2026-12-30). The voice agent's caller `prompt` says
+  a house number is read in pairs, and the LLM read any number without a label that way: "Is it 6937?" -> "sixty nine thirty
+  seven", "Okay, 116." -> "eleven six" (production, 6 of 6). `dictation_words()` writes such a number as "6 9 3 7", so the LLM
+  still picks the language, and `code_changed()` rejects a reply without those digits, also with a `prompt`. The call's
+  earlier turns decide what an unlabelled number is (after "house number?" it stays a house number); with no cue, a year or a
+  round number is left alone. Spelled runs lose their dashes ("h-e-l-p", "1-1-6"), a dictated email gets "at" and "dot" in
+  Malay too (not "palang" / "titik"; websites keep "titik"), and "_" is always "underscore". Live, 20 runs a line: every
+  ticket line right, none of the 497 truth-set inputs changed. `tests/test_dictation.py`.
 - `app/spoken_normalizer/`: **rule-based replica of the LLM normalizer** (`mode: "spoken"`), pure Python,
   importable anywhere: `numbers.py` (cardinals/ordinals/years/digits for en, ms, zh, ta; Tamil with sandhi,
   lakhs below 10⁷, `ta_attach()` glues case suffixes: 2024ல் → …நான்கில்), `lang.py` (script → zh/ta;

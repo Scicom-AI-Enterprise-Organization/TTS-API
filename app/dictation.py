@@ -1,0 +1,196 @@
+"""Codes, spelled letters and symbols, written so that the LLM normalizer cannot misread them.
+
+Testers of a voicebot reported (2026-12): the last digits of an account read in pairs ("sixty-nine
+thirty-seven"), 116 read "eleven six", an address spelled "h-e-l-p palang u-n-i-f-i titik c-o-m",
+and "_" not said. Reproduced on production, 6 of 6 each. The causes:
+
+- The voice agent sends one caller `prompt` with every request, and it says that a house number is
+  read in pairs. A number with no label next to it ("Is it 6937?") was read that way too. With a
+  label ("ending with 6937") it was right, and so it was without the prompt.
+- "h-e-l-p" had its dashes read out, "1-1-6" too, and "palang" / "titik" are the agent's own words.
+- "aina_88" lost its underscore, and in Malay text a lone "_" stayed, which no voice can say.
+
+dictation_words() rewrites these before the LLM is asked, without choosing a language: digits stay
+digits, one at a time ("6 9 3 7"), and "at", "dot" and "underscore" are said in Malay calls too.
+code_changed() then checks that the reply has every such code digit by digit. Chinese and Tamil
+text is left alone. Imports nothing heavy, so the tests run anywhere.
+"""
+
+import re
+
+_OTHER_SCRIPT = re.compile('[㐀-䶿一-鿿豈-﫿஀-௿]')
+_ADDRESS = (r'house|unit|lot|block|blok|address|alamat|rumah|jalan|jln|street|road|taman|lorong|floor|tingkat|'
+            r'postcode|poskod')
+_ADDRESS_RE = re.compile(rf'(?i)(?<![a-z])(?:{_ADDRESS})(?![a-z])')
+
+# --- letters and digits spelled with dashes: h-e-l-p, 1-1-6
+_SPELLED = re.compile(r'(?<![\w-])[A-Za-z0-9](?:-[A-Za-z0-9]){2,}(?![\w-])')
+_PAIR = re.compile(r'(?<![\w-])([A-Za-z0-9])-([A-Za-z0-9])(?![\w-])')      # "m-y", "8-8" next to a spelled run
+_CONNECTOR = r'(?:@|\.|_|(?<![A-Za-z])(?:at|dot|titik|palang|alias|underscore|dash)(?![A-Za-z]))'
+
+# --- an email address dictated in words or letters
+_LABEL = r'(?:(?<![A-Za-z0-9])[A-Za-z0-9](?: [A-Za-z0-9])+(?![A-Za-z0-9])|(?<![A-Za-z0-9])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)'
+_AT = r'(?:\s*@\s*|,?\s+(?:at|palang|alias),?\s+)'
+_DOT = r'(?:\s*\.\s*|,?\s+(?:dot|titik),?\s+)'
+_TLDS = 'com net org edu gov my sg biz info io co'.split()
+_TLD = '(?:' + '|'.join(['|'.join(_TLDS)] + [' '.join(t) for t in _TLDS]) + ')'
+_DICTATED = re.compile(rf'(?i)({_LABEL})({_AT})({_LABEL}(?:{_DOT}{_LABEL})*?)((?:{_DOT}{_TLD}(?![A-Za-z0-9-])(?! [a-z0-9](?![a-z0-9])))+)')
+_WRITTEN = re.compile(r'\S+@\S+')
+# a public address that is always said in words, however the agent spelled it
+_IN_WORDS = {'help@unifi.com.my': 'help at unifi dot com dot my'}
+
+# --- a token with an underscore (a user id, an email), and a login with a dot in it
+_UNDERSCORED = re.compile(r'(?<![\w@.+-])(?=[\w.+-]*(?<!_)_(?!_))[A-Za-z0-9_](?:[\w.+-]*\w)?(?:@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?(?![\w@])')
+# a login at a provider with no domain ending: "aina88@unifi" gained a "dot com" 18 times in 20
+_AT_LOGIN = re.compile(r'(?<![\w@.+-])[A-Za-z0-9][\w.+-]*@[A-Za-z0-9-]+(?![\w@-])(?!\.\w)')
+_LONE_DOT = re.compile(r'(?i)(?:(?<=\ba )|(?<=\bthe )|(?<=\bor )|(?<=\batau )|(?<=\bdan )|(?<=\band )|(?<=\bsimbol )|(?<=\bsymbol ))\.(?=\s+\S|\s*$)')
+_LONE = re.compile(r'(?<![^\s"\'(])_(?![^\s"\'),.?!])')
+_LOGIN = re.compile(r'(?i)(?<![a-z])((?:login|log in|username|user ?name|user id|id pengguna|nama pengguna)(?: (?:id|name|is|ialah|adalah|anda|awak|puan|encik|you have|now))*:? )'
+                    r'(?=[a-z0-9.]*[a-z])([a-z0-9]+(?:\.[a-z0-9]+)+)(?![\w@/-])')
+
+# --- a number with nothing around it that says what it is
+_NUMBER = re.compile(r'(?<![\w.,/@#%+&=:$-])(?<!\d )\d{3,8}(?![\w/@%-])(?![.,:]\d)(?! \d)')    # not a phone's last group
+_SENTENCE_END = re.compile(r'((?<=[.?!;])(?<!\b[Nn]o\.)(?<!\b[DMdm]r\.)(?<!\bref\.)(?<!\bacc\.)\s+)')
+# ... and one that is called the last digits of something. With the agent's prompt "We have 6937 as
+# the last four digits" was still read in pairs 1 time in 6.
+_ENDING = re.compile(r'(?i)(?<![a-z])(?:ending|ends|berakhir)(?: (?:with|in|dengan))? (?:[a-z0-9]{3,8}(?:,? (?:and|or|dan|atau) |, ))*$')
+_ENDING_WORD = re.compile('(?i)ending|ends|berakhir')
+_LAST_DIGITS = re.compile(r'(?i)(?<![a-z])(?:last|final)(?: \w+)? digits?(?![a-z])|(?<![a-z])digit(?: yang)? terakhir(?![a-z])')
+_FILLER = frozenset('''
+okay ok okey alright right yes yeah no sorry thanks thank you so and or then just to confirm is it was that this the a
+correct number did we get have heard hear got said say i me let repeat again please sir madam
+baik ya betul tak ke kah tidak maaf terima kasih jadi dan atau adakah ia itu ini ialah adalah nombor nombornya saya kami
+dengar sebut ulang semula sekali lagi puan encik cik tuan anda awak kan untuk sahkan pengesahan
+zero one two three four five six seven eight nine double triple
+kosong sifar satu dua tiga empat lima enam tujuh lapan sembilan
+'''.split())
+_CUE = re.compile(
+    r'(?i)(?<![a-z])(?:(?P<code>digits?|ending|ends|berakhir|terakhir|accounts?|akaun|ic|nric|mykad|otp|tac|pin|codes?|kod|'
+    r'phone|telephone|telefon|mobile|bimbit|orders?|pesanan|reference|rujukan|ticket|tiket|reports?|laporan|serial|siri)|'
+    rf'(?P<other>{_ADDRESS}|ringgit|rm|sen|balance|baki|amount|jumlah|price|harga|how many|how much|berapa banyak|years?|tahun|'
+    r'mbps|gb|percent|peratus))(?![a-z])')
+_DIGIT_BY_DIGIT = re.compile(r'(?i)digit[ -]by[ -]digit')
+
+
+_MAYBE_AMOUNT = re.compile(r'(?:19[5-9]|20[0-4])\d|\d*00')        # a year or a round number
+
+
+def _is_code(number, turns):
+    """Is an unlabelled `number` a code? The newest cue in `turns` (oldest first) decides. With no
+    cue at all it is, except a round number or a year, which may be an amount or a date."""
+    for turn in reversed(turns):
+        cues = list(_CUE.finditer(turn or ''))
+        if cues:
+            return bool(cues[-1].group('code'))
+    return not _MAYBE_AMOUNT.fullmatch(number)
+
+
+def _spaced(digits, codes):
+    codes.append(digits)
+    return ' '.join(digits)
+
+
+def _spell_token(token, codes):
+    """'siti.nur_88@yahoo.com' -> 'siti dot nur underscore 8 8 at yahoo dot com'."""
+    token = re.sub(r'\d+', lambda m: f' {_spaced(m.group(0), codes)} ', token)
+    for symbol, word in (('_', 'underscore'), ('.', 'dot'), ('@', 'at'), ('-', 'dash'), ('+', 'plus')):
+        token = token.replace(symbol, f' {word} ')
+    return ' '.join(token.split())
+
+
+def _dictated(m):
+    local, at, domain, tld = m.groups()
+    if _WRITTEN.fullmatch(m.group(0)):
+        return m.group(0)                       # an ordinary address: the LLM reads it right
+    names = [''.join(x.split()) for x in re.split(rf'(?i){_DOT}', domain + tld) if x]
+    whole = f"{''.join(local.split())}@{'.'.join(names)}".lower()
+    before = m.string[:m.start()].rstrip()
+    if whole in _IN_WORDS and not re.search(r'(?i)(?:[._-]|(?<![a-z])(?:dot|titik|underscore|dash))$', before):
+        return _IN_WORDS[whole]
+    domain = re.sub(rf'(?i){_DOT}', ' dot ', domain)
+    tld = ''.join(f" dot {''.join(x.split())}" for x in re.split(rf'(?i){_DOT}', tld) if x)
+    return f'{local} at {domain}{tld}'
+
+
+def dictation_words(text, context=(), codes=None, prompt=None):
+    """`text` with codes, spelled letters and symbols written the way they are said (module
+    docstring). `context`: the call's earlier turns, oldest first. Every digit run spelled here is
+    appended to the list `codes`, for code_changed(). With a caller `prompt` an unlabelled number is
+    only touched when the prompt itself has codes read digit by digit: one that says "this is a
+    price" is the caller's to decide."""
+    if not text or _OTHER_SCRIPT.search(text):
+        return text
+    codes = codes if codes is not None else []
+
+    def spelled(m):
+        run = m.group(0).replace('-', '')
+        if run.isdigit():
+            if _ADDRESS_RE.search(text):
+                return m.group(0)               # 3-1-6, Jalan ...: a unit number, its dashes are said
+            codes.append(run)
+        else:
+            codes.extend(re.findall(r'\d+', run))
+        return ' '.join(run)
+
+    spelling = any(re.search('[A-Za-z]', m.group(0)) for m in _SPELLED.finditer(text))
+    if spelling:
+        def pair(m):
+            near = (re.search(rf'(?i){_CONNECTOR},?\s*$', text[:m.start()])
+                    or re.match(rf'(?i),?\s*{_CONNECTOR}\s*\S', text[m.end():]))
+            if not near:
+                return m.group(0)
+            if (m.group(1) + m.group(2)).isdigit():
+                codes.append(m.group(1) + m.group(2))
+            return f'{m.group(1)} {m.group(2)}'
+        text = _PAIR.sub(pair, text)
+    text = _SPELLED.sub(spelled, text)
+    text = _DICTATED.sub(_dictated, text)
+    text = _UNDERSCORED.sub(lambda m: _spell_token(m.group(0), codes) if m.group(0) != '_' else 'underscore', text)
+    text = _AT_LOGIN.sub(lambda m: _spell_token(m.group(0), codes), text)
+    text = _LONE.sub('underscore', text)
+    text = _LONE_DOT.sub('dot', text)
+    text = _LOGIN.sub(lambda m: m.group(1) + _spell_token(m.group(2), codes), text)
+
+    if prompt and not _DIGIT_BY_DIGIT.search(prompt):
+        return text
+    parts, turns = _SENTENCE_END.split(text), list(context or ())
+    for i, part in enumerate(parts):
+        words = re.findall(r"[a-z']+", part.lower())
+        bare = part.strip() and all(w in _FILLER for w in words)
+        last = _LAST_DIGITS.search(part) and not any(m.group('other') for m in _CUE.finditer(part))
+
+        def number(m):
+            ending = _ENDING.search(m.string[:m.start()])
+            if ending and _MAYBE_AMOUNT.fullmatch(m.group(0)) and not any(
+                    c.group('code') and not _ENDING_WORD.fullmatch(c.group('code')) for c in _CUE.finditer(part)):
+                ending = None                   # "the offer ends in 2027"
+            if last or ending or bare and _is_code(m.group(0), turns):
+                return _spaced(m.group(0), codes)
+            return m.group(0)
+        parts[i] = _NUMBER.sub(number, part)
+        turns.append(part)
+    return ''.join(parts)
+
+
+_VALUE = {w: str(i % 10) for i, w in enumerate(
+    'zero one two three four five six seven eight nine kosong satu dua tiga empat lima enam tujuh lapan sembilan'.split())}
+_VALUE.update({'oh': '0', 'sifar': '0', '零': '0', '〇': '0'}, **{c: str(i) for i, c in enumerate('一二三四五六七八九', 1)})
+
+
+def code_changed(codes, normalized):
+    """True when the reply does not say every one of `codes` digit by digit ("sixty nine thirty
+    seven" for 6937, a digit lost, two digits swapped)."""
+    said, times = [], 1
+    for w in re.findall(r'[a-z]+|\d|[零〇一二三四五六七八九]|[^\W\d_]', normalized.lower()):
+        if w in ('double', 'triple'):
+            times = 2 if w == 'double' else 3
+            continue
+        said.append((_VALUE.get(w) or (w if w.isdigit() else '|')) * times)
+        times = 1
+    said, at = ''.join(said), 0
+    for code in codes:
+        at = said.find(code, at)
+        if at < 0:
+            return True
+        at += len(code)
+    return False
