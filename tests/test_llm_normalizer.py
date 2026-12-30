@@ -790,6 +790,10 @@ LIVE_READY = all(os.environ.get(k) for k in ('OPENAI_BASE_URL', 'OPENAI_API_KEY'
 
 
 class TestMonthlyBill:
+    def test_the_name_in_capitals_survives_the_capitals_rule(self):
+        assert quoted_monthly_bill(plain_capitals('Sila tekan MONTHLY BILL.')) == 'Sila tekan "Monthly Bill".'
+        assert plain_capitals('Your MONTHLY BILL is ready, reset your PASSWORD.') == 'Your Monthly Bill is ready, reset your password.'
+
     """The bill tab's name in quotes, in a Malay reply only."""
 
     @pytest.mark.parametrize('text, out', [

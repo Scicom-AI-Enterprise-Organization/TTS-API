@@ -781,6 +781,7 @@ def plain_capitals(text):
     password". Acronyms, names and codes stay. "THE", "TO" and the like only between two such words."""
     if not text:
         return text
+    text = _MONTHLY_BILL.sub('Monthly Bill', text)      # a name on the screen: quoted_monthly_bill() looks for it later
 
     def small(m):
         words = m.group(0).split(' ')
