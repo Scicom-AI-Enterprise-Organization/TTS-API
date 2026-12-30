@@ -890,9 +890,9 @@ _VOICE_SPELLING = [
 # The TTS LM loses count of one digit said five times or more without a pause: over 800 takes of
 # phones with seven equal digits (2026-12-30) 16 % in Malay and 23 % in English had a digit too
 # many or too few, and 6 and 8 % with a comma ("seven seven seven, seven seven seven seven").
-_DIGIT_WORD = '|'.join(sorted({w for v in _DIGITS.values() for w in v} | {'sifar'}))
-_LONG_RUN = re.compile(rf'(?i)(?<![\w-])(?P<before>(?:{_DIGIT_WORD}) )?(?P<d>{_DIGIT_WORD})(?P<more>(?: (?P=d)){{4,}})(?![\w-])'
-                       rf'(?P<after> (?={_DIGIT_WORD})(?=\w+(?![\w-])))?')
+_RUN_WORD = '|'.join(sorted({w for v in _DIGITS.values() for w in v} | {'sifar'}))
+_LONG_RUN = re.compile(rf'(?i)(?<![\w-])(?P<before>(?P<b>{_RUN_WORD}) (?!(?P=b)(?![\w-])))?(?P<d>{_RUN_WORD})(?P<more>(?: (?P=d)){{4,}})(?![\w-])'
+                       rf'(?P<after> (?={_RUN_WORD})(?=\w+(?![\w-])))?')
 
 
 def run_pauses(text):
