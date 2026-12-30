@@ -64,7 +64,7 @@ def test_unlabelled_code_is_read_digit_by_digit(text, out, codes, prompt):
     'The last four digits are for RM116.', 'The last digits of the address, 1835 Jalan Mawar.',
     'Thank you . Please hold .', 'The offer ends in 2027 and costs RM116.',
     'The offer ends in 2027.', 'Promosi berakhir 2027.',
-    'Is it invoice no. 4471?', 'Is it 019-2222 2222?', 'Nombor saya 012-345 6789.', 'Is it 1300 88 1222?',
+    'Is it 019-2222 2222?', 'Nombor saya 012-345 6789.', 'Is it 1300 88 1222?',
     'Your order number is 2401023344556.',
     'It takes 3-5 days.', 'Wi-Fi 6 and e-mel, a T-shirt or an x-ray.',
     'Puan boleh memohon melalui emel ke help@unifi.com.my.',
@@ -203,3 +203,40 @@ def test_years_and_amounts_are_left_to_the_llm(text):
 def test_a_year_like_code_follows_the_call():
     assert dictation_words('Baik, 2024.', ('Boleh beri empat digit terakhir akaun?',)) == 'Baik, 2 0 2 4.'
     assert dictation_words('Baik, 2024.', ('Tahun berapa puan mula melanggan?',)) == 'Baik, 2024.'
+
+
+AGENT = 'This is a phone call in English. A house number is read in pairs. Account and IC numbers are read digit by digit.'
+
+
+@pytest.mark.parametrize('text, out', [
+    ('I could not find 5111 in our records.', 'I could not find 5 1 1 1 in our records.'),
+    ('The number you gave me is 5111.', 'The number you gave me is 5 1 1 1.'),
+    ('Saya tidak jumpa 6824 dalam sistem.', 'Saya tidak jumpa 6 8 2 4 dalam sistem.'),
+    ('Puan beri saya 6824 tadi, betul?', 'Puan beri saya 6 8 2 4 tadi, betul?'),
+    ('I am still seeing 5111, could you check it?', 'I am still seeing 5 1 1 1, could you check it?'),
+    ('Is it invoice no. 4471?', 'Is it invoice no. 4 4 7 1?'),
+    ('Between 2625 and 2024, which one is it?', 'Between 2 6 2 5 and 2 0 2 4, which one is it?'),
+])
+def test_a_code_in_a_longer_sentence(text, out):
+    codes = []
+    assert dictation_words(text, (), codes, AGENT) == out
+    assert codes
+    assert dictation_words(text) == text                  # with no prompt the LLM reads it right by itself
+
+
+@pytest.mark.parametrize('text', [
+    'There are 2625 customers.', 'You have used 5111 of it.', 'Your total is 5111.', 'You paid 5111 for it.', 'The call was at 1430.',
+    'Is it 1835, Jalan Mawar?', 'Your house number is 1835.', 'Baki puan 5111.', 'The offer started in 2024.', 'It costs about 5111.',
+    'Penerbangan AK6120 berlepas pukul 0730 dan tiba 0915.', 'The slot is 1430, okay?',
+    'Ada 5111 pelanggan.', 'Sebelum 1430 ya.', 'The price is 2599.', 'We have 500 in stock.', 'Bil puan 5111 ringgit.', 'Okay, 10-12.',
+])
+def test_other_numbers_in_longer_sentences_stay(text):
+    assert dictation_words(text, (), [], AGENT) == text
+
+
+def test_the_call_decides_in_longer_sentences_too():
+    ask = ('What is your house number?',)
+    assert dictation_words('I could not find 1835 in our records.', ask, [], AGENT) == 'I could not find 1835 in our records.'
+    ask = ('Boleh beri empat digit terakhir IC?',)
+    assert dictation_words('Okay, 53-63.', ask, [], AGENT) == 'Okay, 5 3 6 3.'
+    assert dictation_words('Saya tidak jumpa 2024 dalam sistem.', ask, [], AGENT) == 'Saya tidak jumpa 2 0 2 4 dalam sistem.'
