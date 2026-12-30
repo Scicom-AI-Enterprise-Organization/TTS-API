@@ -85,6 +85,28 @@ _DIGIT_BY_DIGIT = re.compile(r'(?i)digit[ -]by[ -]digit')
 _MAYBE_AMOUNT = re.compile(r'(?:19[5-9]|20[0-4])\d|\d*00')        # a year or a round number
 
 
+# With an agent's prompt a number in a longer sentence was read in pairs too: "I could not find 5111 in
+# our records" -> "fifty one eleven", 10 times in 10. There a number of four digits or more is a code
+# unless the sentence says otherwise: an amount, a count ("5111 customers"), a time, an address.
+_QUANTITY = re.compile(
+    r'(?i)(?<![a-z])(?:total|sum|cost|costs|fee|fees|caj|yuran|usage|used|guna|points?|mata|worth|bernilai|sebanyak|about|around|over|under|nearly|'
+    r'almost|than|up to|sekitar|kira-kira|hampir|lebih|kurang|at|by|before|after|until|since|pukul|jam|sebelum|selepas|hingga|sejak|'
+    r'pay|paid|bayar|dibayar|charged?|dicaj|owe|refund|channel|saluran|page|muka surat|model)(?: \w+)?$')
+_AFTER_CODE = re.compile(
+    r'(?i)\s*(?:$|[,.;?!"\')]|(?:in|on|for|from|with|as|is|was|and|or|to|again|please|right|correct|here|under|'
+    r'dalam|pada|untuk|dari|daripada|dengan|sebagai|ialah|adalah|dan|atau|ya|betul|kan|di|ini|itu|tadi|semula|lagi|tidak|tak)(?![a-z]))')
+_TWO_PAIRS = re.compile(r'(?<![\w.,/:-])(\d\d)-(\d\d)(?![\w/:-])(?!\.\d)')         # "Okay, 53-63."
+
+
+def _says_code(turns):
+    """Does the newest cue in `turns` (oldest first) speak of a code?"""
+    for turn in reversed(turns):
+        cues = list(_CUE.finditer(turn or ''))
+        if cues:
+            return bool(cues[-1].group('code'))
+    return False
+
+
 def _is_code(number, turns, others=()):
     """Is an unlabelled `number` a code? The newest cue in `turns` (oldest first) decides. With no
     cue at all it is, except a round number or a year, which may be an amount or a date; next to a
@@ -188,10 +210,14 @@ def dictation_words(text, context=(), codes=None, prompt=None):
             if ending and _MAYBE_AMOUNT.fullmatch(m.group(0)) and not any(
                     c.group('code') and not _ENDING_WORD.fullmatch(c.group('code')) for c in _CUE.finditer(part)):
                 ending = None                   # "the offer ends in 2027"
-            if last or ending or bare and _is_code(m.group(0), turns, others):
+            wide = (prompt and len(m.group(0)) > 3 and not any(c.group('other') for c in _CUE.finditer(part))
+                    and _AFTER_CODE.match(m.string, m.end()) and not _QUANTITY.search(m.string[:m.start()].rstrip()))
+            if last or ending or (bare or wide) and _is_code(m.group(0), turns, others):
                 return _spaced(m.group(0), codes)
             return m.group(0)
         parts[i] = _NUMBER.sub(number, part)
+        if bare and _says_code(turns):
+            parts[i] = _TWO_PAIRS.sub(lambda m: _spaced(m.group(1) + m.group(2), codes), parts[i])
         turns.append(part)
     return ''.join(parts)
 
