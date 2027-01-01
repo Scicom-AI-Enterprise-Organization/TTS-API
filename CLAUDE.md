@@ -245,7 +245,9 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   double tujuh, double tujuh", also when the run came in whole groups ("777 7777"). An IC keeps its parts. Counted in the sound
   (400 takes a cell, seven equal digits), a wrong number of digits: no pause 47 % (en) and 23 % (ms), a comma 27 and 12 %, other
   groupings 14 to 28 %, "triple, double" 0.5 and 0 %. No temperature or penalty changes it. Blind, one listener, 10 numbers: "triple,
-  double" easiest in 5 of 5 English ones, the comma in 4 of 5 Malay ones; Malay moved to "triple" on 2027-01-01 for the count. Do not count
+  double" easiest in 5 of 5 English ones, the comma in 4 of 5 Malay ones; Malay moved to "triple" on 2027-01-01 for the count. The voice says "double" and
+  "triple" with English sounds in Malay too: a phoneme check that expects Malay ones reports a lost group in 6 to 18 % of Malay
+  takes, and none is lost (take lengths fit the written number of groups; a group cut out on purpose was found 92 of 92). Do not count
   long runs with Whisper: it writes six digits for a correct seven. `tests/test_run_pauses.py`.
 - `ringgit_words()` (`app/llm_normalizer.py`): **amounts in ringgit are read by rule in a call with an agent's prompt**, Malay or
   English (2026-12-30, TMI-199). That prompt has codes read digit by digit, and the LLM did it to prices: "RM189" -> "satu lapan
