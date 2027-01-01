@@ -243,7 +243,9 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   **Long runs of one digit (`run_pauses()` in `app/llm_normalizer.py`):** five or more equal digit words in a row, last step of
   `voice_spelling()`. Every digit is said, with a comma between groups (5 is 2+3, 6 is 3+3, 7 is 3+4, 8 is 4+4), English and Malay.
   **Never "double" or "triple"** (2027-01-02): a read-back must repeat the number as it was given. That wording was live in English
-  from 2026-12-30 and counted best. An IC keeps its parts. Live voice, 80 takes a cell, a digit missing by both counters: runs of 5
+  from 2026-12-30 and counted best. `digits_as_stated()` turns the LLM's own "triple seven" back into digits (not when the text or the
+  prompt says double or triple), and `_equal_run_changed()` rejects a reply that lost or added one of four or more equal digits in a
+  number of five to eight; neither touches any of the 497 truth-set rows. An IC keeps its parts. Live voice, 80 takes a cell, a digit missing by both counters: runs of 5
   and 6 about 0 %; 7 after a phone code 6 % (en) and 2 % (ms); 8 about 10 % and 5 %. Full stops, other groupings, and generating
   each group on its own were no better. **Counting traps:** the phoneme model alone reports a digit missing in "dua dua dua" and
   "four four four" that is there (cut one word out and Whisper hears exactly one fewer); Whisper writes a phone number one digit

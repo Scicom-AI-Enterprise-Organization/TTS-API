@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from app.llm_normalizer import _DIGITS, run_pauses, voice_spelling
+from app.llm_normalizer import _DIGITS, digits_as_stated, rejected_reason, run_pauses, voice_spelling
 
 EN, MS = _DIGITS['en'], _DIGITS['ms']
 
@@ -59,3 +59,37 @@ def test_digits_never_change(words, n):
                 if n >= 5 and cut in (0, n):
                     assert max(len(x.split()) for x in re.findall(rf'{words[d]}(?: {words[d]})*', out)) <= 4
                     assert 'triple' not in out and 'double' not in out
+
+
+@pytest.mark.parametrize('text, reply, out', [
+    ('Your reference number is 777777777.', 'Your reference number is triple seven, triple seven, triple seven.',
+     'Your reference number is seven seven seven, seven seven seven, seven seven seven.'),
+    ('Kod anda 77555.', 'Kod anda double-tujuh Triple lima.', 'Kod anda tujuh tujuh lima lima lima.'),
+    ('Code 88.', 'Code double 8.', 'Code 8 8.'),
+    ('Double up your data, code 777.', 'Double up your data, code triple seven.', 'Double up your data, code seven seven seven.'),
+    ('www.example.com', 'triple w dot example dot com', 'triple w dot example dot com'),
+    ('A double room for 2.', 'A double room for two.', 'A double room for two.'),
+    ('The Double 11.11 sale', 'The Double 11.11 sale', 'The Double 11.11 sale'),
+    ('You said double seven, 8?', 'You said double seven, eight?', 'You said double seven, eight?'),      # the text's own words
+])
+def test_llm_shorthand_becomes_digits(text, reply, out):
+    assert digits_as_stated(text, reply) == out
+
+
+def test_shorthand_stays_when_the_prompt_asks_for_it():
+    assert digits_as_stated('Code 777.', 'Code triple seven.', 'say triple for three equal digits') == 'Code triple seven.'
+
+
+@pytest.mark.parametrize('text, reply, bad', [
+    ('Your code is 55555.', 'Your code is five five five five.', True),
+    ('Your code is 55555.', 'Your code is five five five five five five.', True),
+    ('Your code is 55555.', 'Your code is five five, five five five.', False),
+    ('Nombor anda 77777777.', 'Nombor anda tujuh tujuh tujuh tujuh tujuh tujuh tujuh satu.', True),
+    ('Nombor anda 0012222.', 'Nombor anda kosong kosong satu dua dua dua dua.', False),
+    ('Nombor anda 0012222.', 'Nombor anda kosong kosong satu dua dua dua.', True),
+    ('There are 55555 users.', 'There are fifty five thousand five hundred fifty five users.', False),
+    ('It costs RM55555.', 'It costs fifty five thousand five hundred fifty five ringgit.', False),
+    ('About 100000 users.', 'About one hundred thousand users.', False),
+])
+def test_equal_digits_lost_by_the_llm_are_rejected(text, reply, bad):
+    assert (rejected_reason(text, reply) is not None) == bad
