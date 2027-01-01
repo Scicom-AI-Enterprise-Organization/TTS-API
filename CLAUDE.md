@@ -241,11 +241,13 @@ Both share one GPU: vLLM is capped with `--gpu-memory-utilization`; NeuCodec use
   address, or no known word follows it. "2625 atau 2024": a year-like number next to another code is a code. A lone "2024" stays a
   year unless the call is about a code. This changes 11 of 994 truth-set texts: invoice numbers, PINs, codes, serials, a car plate.
   **Long runs of one digit (`run_pauses()` in `app/llm_normalizer.py`):** five or more equal digit words in a row, last step of
-  `voice_spelling()`; digits never change. English: "triple seven, double seven, double seven", also when the run came in whole
-  groups ("777 7777"). Malay: commas (5 is 2+3, 6 is 3+3, 7 is 3+4). An IC keeps its parts. Without a pause the production voice
-  said a wrong number of digits in 23 % (en) and 16 % (ms) of 400 takes each, with one 8 % and 6 %, with "triple, double" 0.2 %.
-  Blind, one listener, 10 numbers: "triple, double" easiest in 5 of 5 English ones, the comma in 4 of 5 Malay ones. Do not count
-  long runs with Whisper: it writes six digits for a correct seven. `tests/test_run_pauses.py`.
+  `voice_spelling()`. Every digit is said, with a comma between groups (5 is 2+3, 6 is 3+3, 7 is 3+4, 8 is 4+4), English and Malay.
+  **Never "double" or "triple"** (2027-01-02): a read-back must repeat the number as it was given. That wording was live in English
+  from 2026-12-30 and counted best. An IC keeps its parts. Live voice, 80 takes a cell, a digit missing by both counters: runs of 5
+  and 6 about 0 %; 7 after a phone code 6 % (en) and 2 % (ms); 8 about 10 % and 5 %. Full stops, other groupings, and generating
+  each group on its own were no better. **Counting traps:** the phoneme model alone reports a digit missing in "dua dua dua" and
+  "four four four" that is there (cut one word out and Whisper hears exactly one fewer); Whisper writes a phone number one digit
+  short, so give it the run alone. Count a fault only when both say so. `tests/test_run_pauses.py`.
 - `ringgit_words()` (`app/llm_normalizer.py`): **amounts in ringgit are read by rule in a call with an agent's prompt**, Malay or
   English (2026-12-30, TMI-199). That prompt has codes read digit by digit, and the LLM did it to prices: "RM189" -> "satu lapan
   sembilan ringgit". 17 amounts in 11 sentences, twice each, live LLM: 36 of 374 readings off before, 0 after. Not touched: no

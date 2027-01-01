@@ -583,8 +583,7 @@ def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     ic = "nine zero zero one zero one, zero one, one two three four"
     phone = "zero one nine, two two two two, two two two two"
     prefix = f"Your full name is Navin anak lelaki Suresh, IC {ic}, phone {phone}, fee "
-    spoken = prefix.replace(phone, "zero one nine, triple two, triple two, double two")      # run_pauses(), the last step
-    expected = spoken + ("five ringgit." if reject else "five Malaysian ringgit.")
+    expected = prefix + ("five ringgit." if reject else "five Malaysian ringgit.")
     reply = (prefix + "five Malaysian ringgit").replace("three four", "three six" if reject else "three four")
     content = json.dumps({"normalized": reply})
     response = NS(status=200, text=AsyncMock(return_value=json.dumps(

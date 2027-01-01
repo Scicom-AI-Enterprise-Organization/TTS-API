@@ -10,19 +10,14 @@ EN, MS = _DIGITS['en'], _DIGITS['ms']
 
 @pytest.mark.parametrize('text, out', [
     ('Please call zero one nine seven seven seven seven seven seven seven for help.',
-     'Please call zero one nine, triple seven, double seven, double seven for help.'),
+     'Please call zero one nine, seven seven seven, seven seven seven seven for help.'),
     ('Nombor anda kosong satu dua tujuh tujuh tujuh tujuh tujuh tujuh tujuh, betul?',
      'Nombor anda kosong satu dua, tujuh tujuh tujuh, tujuh tujuh tujuh tujuh, betul?'),
     ('Your account number is one zero five five five five five five four five, correct?',
-     'Your account number is one zero, triple five, triple five, four five, correct?'),
-    ('It is two two two two two.', 'It is triple two, double two.'),
-    ('Six six six six six six six six.', 'Triple six, triple six, double six.'),
+     'Your account number is one zero, five five five, five five five, four five, correct?'),
+    ('It is two two two two two.', 'It is two two, two two two.'),
+    ('Six six six six six six six six.', 'Six six six six, six six six six.'),
     ('Lima lima lima lima lima.', 'Lima lima, lima lima lima.'),
-    # a phone number arrives already in groups
-    ('Please call zero one nine, seven seven seven, seven seven seven seven for help.',
-     'Please call zero one nine, triple seven, double seven, double seven for help.'),
-    ('Is it zero one nine, two two two two, two two two two?', 'Is it zero one nine, triple two, triple two, double two?'),
-    ('It is zero one seven, seven seven seven, seven seven seven seven.', 'It is zero one seven, triple seven, double seven, double seven.'),
 ])
 def test_long_run_gets_pauses(text, out):
     assert run_pauses(text) == out
@@ -31,7 +26,8 @@ def test_long_run_gets_pauses(text, out):
 
 @pytest.mark.parametrize('text', [
     'The last four digits are seven seven seven seven.',            # four are said right as they are
-    'Please call zero one nine, triple seven, double seven, double seven for help.',
+    'Please call zero one nine, seven seven seven, seven seven seven seven for help.',      # a phone arrives in groups
+    'Is it zero one nine, two two two two, two two two two?',
     'one one zero one zero one, one one, one one one one',           # an IC keeps its parts
     'zero one seven seven seven, seven seven seven seven',            # not whole groups
     'seven seven seven, seven seven seven one',
@@ -62,4 +58,4 @@ def test_digits_never_change(words, n):
                 assert run_pauses(out) == out
                 if n >= 5 and cut in (0, n):
                     assert max(len(x.split()) for x in re.findall(rf'{words[d]}(?: {words[d]})*', out)) <= 4
-                    assert ('triple' in out) == (words is EN)
+                    assert 'triple' not in out and 'double' not in out
