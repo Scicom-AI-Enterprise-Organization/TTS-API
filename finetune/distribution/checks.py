@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from endpoints import describe
-from fit import Adapter, backward_head, batch
+from fit import Adapter, backward_head, backward_kl, batch
 from pauses import compare, measure
 from teacher import OFFSET, SIZE, STOP, first_use, neighbours, score
 from usage import stats
@@ -105,7 +105,39 @@ class Checks(unittest.TestCase):
         torch.nn.init.normal_(layer.b)
         x = torch.randn(7, 4)
         expected = layer(x)
+        layer.enabled = False
+        torch.testing.assert_close(layer(x), layer.layer(x))
+        layer.enabled = True
         torch.testing.assert_close(layer.merge()(x), expected)
+
+    def test_end_grad(self):
+        torch.manual_seed(11)
+        x = torch.randn(3, 4, requires_grad=True)
+        head = torch.nn.Linear(4, OFFSET + 3, bias=False).requires_grad_(False)
+        y = torch.tensor([OFFSET, OFFSET + 2, 151645])
+        weights = torch.ones(head.out_features)
+        weights[151645] = 4
+        ref = F.cross_entropy(head(x), y, weight=weights)
+        grad = torch.autograd.grad(ref, x)[0]
+        loss = backward_head(head, x, y, 6, 4)
+        torch.testing.assert_close(x.grad, grad)
+        torch.testing.assert_close(loss / 6, ref)
+
+    def test_keep_grad(self):
+        torch.manual_seed(12)
+        x = torch.randn(771, 4, requires_grad=True)
+        teacher = torch.randn_like(x, requires_grad=True)
+        head = torch.nn.Linear(4, 12, bias=False).requires_grad_(False)
+        ref = F.kl_div(
+            head(x).log_softmax(-1),
+            head(teacher.detach()).softmax(-1),
+            reduction="batchmean",
+        )
+        grad = torch.autograd.grad(ref, x)[0]
+        loss = backward_kl(head, x, teacher, len(x))
+        torch.testing.assert_close(x.grad, grad)
+        torch.testing.assert_close(loss / len(x), ref)
+        self.assertIsNone(teacher.grad)
 
     def test_targets(self):
         # Echo the input positions to verify which hidden states predict the labels.
@@ -116,6 +148,13 @@ class Checks(unittest.TestCase):
         h, y = batch(model, [([9, 10], [5, 6]), ([11], [7])], device="cpu")
         self.assertEqual(h.tolist(), [10, OFFSET + 5, 11])
         self.assertEqual(y.tolist(), [OFFSET + 5, OFFSET + 6, OFFSET + 7])
+        h, y = batch(
+            model, [([9, 10], [5, 6]), ([11], [7])], device="cpu", include_end=True
+        )
+        self.assertEqual(h.tolist(), [10, OFFSET + 5, OFFSET + 6, 11, OFFSET + 7])
+        self.assertEqual(
+            y.tolist(), [OFFSET + 5, OFFSET + 6, 151645, OFFSET + 7, 151645]
+        )
 
 
 if __name__ == "__main__":

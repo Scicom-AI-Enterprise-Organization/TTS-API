@@ -45,6 +45,18 @@ Supply the checked late rows alone in `held.json`, in the indexed format. The of
 
 Evaluate the final merged checkpoints on stored codes, a fresh unshifted encode, and two held-out offsets. Weight interpolation uses FP32 arithmetic and rounds to BF16 once per mix. Tests on the same held-out lines share uncertainty. Check free generation, termination, digit accuracy and blind listening before considering a deployment.
 
+### End supervision and retention
+
+```bash
+python "$P/fit.py" "$D/offsets/train.jsonl" "$MODEL" "$D/trial" --count "$TRAIN_COUNT" --arm fixed --end-weight 4 --name ends
+python "$P/fit.py" "$D/offsets/train.jsonl" "$MODEL" "$D/trial" --count "$TRAIN_COUNT" --arm fixed --end-weight 4 --name ends_keep --keep "$D/keep.jsonl"
+python "$P/endpoints.py" "$D/held.json" "$MODEL" "$D/trial/ends" "$D/trial/ends_keep"
+```
+
+These runs require complete recordings. A positive end weight adds one target (151645) after the final speech frame of each clip. The weighted cross-entropy denominator is the number of speech frames plus the sum of end weights. The default weight of zero omits that target.
+
+Prepare a shuffled private retention file with one JSON object per complete take containing `speaker`, `text`, `tokens` and `end: true`. Screen numeric takes for correct counts and keep evaluation scripts separate. Remove normalized text overlaps before training. Supply at least one row per three recording presentations across all epochs. The trainer consumes these rows in file order, carrying remainders across batches. For each update with retention rows, it adds the mean forward KL from the frozen base to the adapted model over all speech predictions and the final stop decision on those rows. The teacher uses the same prefixes with adapters disabled. The logged training loss excludes KL.
+
 ## Pause placement
 
 Build one private JSONL file per model and one for the recorded lines. For each take, call `pauses.measure(db, windows, marks)` and add the line index `i` and take index `k` to its result. Give the reference one row per line. The list `db` holds 20 ms RMS levels in dBFS every 10 ms. For each pair of adjacent script words, supply a window from the end of one aligned word to the beginning of the next in 10 ms units. Label the intervening text `comma`, `period`, `other` for other punctuation, or `none`. Use the same alignment method for all voices.
