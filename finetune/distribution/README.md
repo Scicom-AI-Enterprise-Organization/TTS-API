@@ -56,3 +56,13 @@ python "$P/pauses.py" "$D/reference.jsonl" "$D/live.jsonl" "$D/candidate.jsonl"
 ```
 
 Durations are milliseconds. Residual duration includes short gaps. Each line has equal weight. Signed differences and absolute errors are computed against the reference per take, then averaged over takes within line. Placement errors count marked boundaries with a long pause on only one side, once per boundary. The live comparison subtracts the corresponding live statistic on the same lines. Bootstrap intervals resample whole lines.
+
+## Stopping
+
+```bash
+python "$P/endpoints.py" "$D/held.json" "$MODEL" "$CANDIDATE" --takes "$TAKES"
+```
+
+List checkpoints in comparison order. Use a checked set of clips longer than 11 frames. The optional take file must use the same line IDs. Speech loss and entropy exclude the stop decision. The endpoint score sums the probabilities of both stop IDs after all recorded speech codes. It reports raw model scores and scores at temperature 0.3 with repetition penalty 1.15. The stop IDs are exempt. Each line counts once for endpoint statistics and proportionally to its frame count for speech scores. The paired baseline is the first checkpoint.
+
+For takes over 1.6 times the recorded duration, the script also scores the generated prefix at the recording's length, well before the generated end, and at the generated end. The same frame number need not correspond to the same spoken word. Check pause placement and transcript agreement before attributing a long take to a missed stop. Scores here omit generation guards.

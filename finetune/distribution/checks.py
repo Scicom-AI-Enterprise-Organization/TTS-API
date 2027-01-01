@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 import torch.nn.functional as F
+from endpoints import describe
 from fit import Adapter, backward_head, batch
 from pauses import compare, measure
 from teacher import OFFSET, SIZE, STOP, first_use, neighbours, score
@@ -13,6 +14,17 @@ from usage import stats
 
 
 class Checks(unittest.TestCase):
+    def test_stop_windows(self):
+        probabilities = np.full((13, 2), 0.01)
+        probabilities[1] = [0.7, 0.6]
+        probabilities[2] = [0.5, 0.4]
+        probabilities[-1] = [0.2, 0.3]
+        end, nll, recent, earlier = describe(np.log(probabilities))
+        np.testing.assert_allclose(end, [0.2, 0.3])
+        np.testing.assert_allclose(nll, -np.log([0.2, 0.3]))
+        np.testing.assert_allclose(recent, [0.5, 0.4])
+        np.testing.assert_allclose(earlier, [0.7, 0.6])
+
     def test_pauses(self):
         # Outer silence and 50 ms gaps do not enter the internal pause count.
         db = (
