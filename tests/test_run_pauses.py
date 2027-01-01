@@ -84,6 +84,8 @@ def test_llm_shorthand_becomes_digits(text, reply, out):
     ('Your code is 55555.', 'Your code is five five five five five five.', True),
     ('Your code is 55555.', 'Your code is five five, five five five.', False),
     ('Your code is 55555.', 'Your code is five five.', True),
+    ('Your security code is 55555.', 'Your security code is five five.', True),
+    ('Your loyalty number is 55555.', 'Your loyalty number is five five six five five.', True),
     ('Your code is 55555.', 'Your code is five five six five five.', True),
     ('Your code is 55555.', 'Your code is five five five five five six.', True),
     ('Your codes are 55555 and 55555.', 'Your codes are five five five five five.', True),

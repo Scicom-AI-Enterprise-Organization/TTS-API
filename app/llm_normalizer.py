@@ -1062,7 +1062,7 @@ _SHORT_NUMBER = re.compile(r'(?<![\d.,])(?<!RM)(?<!RM )\d{5,8}(?!\d|[.,]\d)')
 
 
 # a number read as an amount, "fifty five thousand": then it is not read digit by digit
-_SCALE_WORD = re.compile(r'(?i)(?<![a-z])(?:\w+ty|hundred|thousand|million|billion|puluh|\w*ratus|\w*ribu|\w*juta|bilion)(?![a-z])')
+_SCALE_WORD = re.compile(r'(?i)(?<![a-z])(?:(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundred|thousand|million|billion|puluh|\w*ratus|\w*ribu|\w*juta|bilion)(?![a-z])')
 
 
 def _equal_runs(text, normalized):
