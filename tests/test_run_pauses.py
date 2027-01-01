@@ -12,16 +12,18 @@ EN, MS = _DIGITS['en'], _DIGITS['ms']
     ('Please call zero one nine seven seven seven seven seven seven seven for help.',
      'Please call zero one nine, triple seven, double seven, double seven for help.'),
     ('Nombor anda kosong satu dua tujuh tujuh tujuh tujuh tujuh tujuh tujuh, betul?',
-     'Nombor anda kosong satu dua, tujuh tujuh tujuh, tujuh tujuh tujuh tujuh, betul?'),
+     'Nombor anda kosong satu dua, triple tujuh, double tujuh, double tujuh, betul?'),
     ('Your account number is one zero five five five five five five four five, correct?',
      'Your account number is one zero, triple five, triple five, four five, correct?'),
     ('It is two two two two two.', 'It is triple two, double two.'),
     ('Six six six six six six six six.', 'Triple six, triple six, double six.'),
-    ('Lima lima lima lima lima.', 'Lima lima, lima lima lima.'),
+    ('Lima lima lima lima lima.', 'Triple lima, double lima.'),
     # a phone number arrives already in groups
     ('Please call zero one nine, seven seven seven, seven seven seven seven for help.',
      'Please call zero one nine, triple seven, double seven, double seven for help.'),
     ('Is it zero one nine, two two two two, two two two two?', 'Is it zero one nine, triple two, triple two, double two?'),
+    ('Kosong satu dua, lapan lapan lapan, lapan lapan lapan lapan.', 'Kosong satu dua, triple lapan, double lapan, double lapan.'),
+    ('Nombor akaun sifar sifar sifar sifar sifar sifar.', 'Nombor akaun triple sifar, triple sifar.'),
     ('It is zero one seven, seven seven seven, seven seven seven seven.', 'It is zero one seven, triple seven, double seven, double seven.'),
 ])
 def test_long_run_gets_pauses(text, out):
@@ -35,7 +37,8 @@ def test_long_run_gets_pauses(text, out):
     'one one zero one zero one, one one, one one one one',           # an IC keeps its parts
     'zero one seven seven seven, seven seven seven seven',            # not whole groups
     'seven seven seven, seven seven seven one',
-    'Kosong satu dua, lapan lapan lapan, lapan lapan lapan lapan.',
+    'satu satu kosong satu kosong satu, satu satu, satu satu satu satu',      # an IC keeps its parts
+    'Empat digit terakhir ialah tujuh tujuh tujuh tujuh.',
     'one one-one one one one', 'Someone one one one onerous', 'zero one two three four five six seven', '', 'Hello there.',
     'It is nine ninety nine ninety nine.',
 ])
@@ -62,4 +65,4 @@ def test_digits_never_change(words, n):
                 assert run_pauses(out) == out
                 if n >= 5 and cut in (0, n):
                     assert max(len(x.split()) for x in re.findall(rf'{words[d]}(?: {words[d]})*', out)) <= 4
-                    assert ('triple' in out) == (words is EN)
+                    assert 'triple' in out

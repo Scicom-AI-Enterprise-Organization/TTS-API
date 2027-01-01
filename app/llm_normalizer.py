@@ -949,18 +949,19 @@ _VOICE_SPELLING = [
 # The TTS LM loses count of one digit said five times or more without a pause: over 800 takes of
 # phones with seven equal digits (2026-12-30) 16 % in Malay and 23 % in English had a digit too
 # many or too few, and 6 and 8 % with a comma ("seven seven seven, seven seven seven seven"), and
-# 0.2 % as "triple seven, double seven, double seven". A blind listener found that the easiest to
-# check in 5 of 5 English numbers, and the comma in 4 of 5 Malay ones: hence one of each.
+# 0.2 % as "triple seven, double seven, double seven". Counted word by word in the sound (2027-01-01,
+# 400 takes a cell, seven equal digits): with a comma 27 % wrong in English and 12 % in Malay, other
+# groupings 14 to 28 %, "triple, double" 0.5 % and 0 %. So both languages say "triple, double", though a
+# blind listener liked the sound of the comma better in 4 of 5 Malay numbers.
 _RUN_WORD = '|'.join(sorted({w for v in _DIGITS.values() for w in v} | {'sifar'}))
 _LONG_RUN = re.compile(rf'(?i)(?<![\w-])(?P<before>(?P<b>{_RUN_WORD}) (?!(?P=b)(?![\w-])))?(?P<d>{_RUN_WORD})(?P<more>(?: (?P=d)){{4,}})(?![\w-])'
                        rf'(?P<after> (?={_RUN_WORD})(?=\w+(?![\w-])))?')
 
 
-_ENGLISH_DIGIT = '|'.join(_DIGITS['en'])
-_NO_DIGIT_BEFORE = ''.join(rf'(?<!\b{w} )' for w in _DIGITS['en'])
+_NO_DIGIT_BEFORE = ''.join(rf'(?<!\b{w} )' for w in _RUN_WORD.split('|'))
 # whole comma groups of one digit, three or more in each: "seven seven seven, seven seven seven seven".
 # An IC's "one one, one one one one" is not one: its parts are what the caller checks.
-_GROUPED_RUN = re.compile(rf'(?i)(?<![\w-]){_NO_DIGIT_BEFORE}(?P<d>{_ENGLISH_DIGIT})(?: (?P=d)){{2,}}(?:, (?P=d)(?: (?P=d)){{2,}})+(?![\w-])(?! (?:{_ENGLISH_DIGIT})(?![\w-]))')
+_GROUPED_RUN = re.compile(rf'(?i)(?<![\w-]){_NO_DIGIT_BEFORE}(?P<d>{_RUN_WORD})(?: (?P=d)){{2,}}(?:, (?P=d)(?: (?P=d)){{2,}})+(?![\w-])(?! (?:{_RUN_WORD})(?![\w-]))')
 
 
 def _triples(words):
@@ -975,21 +976,13 @@ def _triples(words):
 
 
 def run_pauses(text):
-    """Five or more equal digit words in a row, said so that the voice keeps count and a caller can check it.
-    English: "zero one nine seven seven seven seven seven seven seven" -> "zero one nine, triple seven,
-    double seven, double seven", also when it came in whole groups. Malay: "..., tujuh tujuh tujuh, tujuh
-    tujuh tujuh tujuh". A comma to the digits around the run. The digits never change."""
+    """Five or more equal digit words in a row, said so that the voice keeps count and a caller can check it:
+    "zero one nine seven seven seven seven seven seven seven" -> "zero one nine, triple seven, double seven,
+    double seven", "tujuh tujuh tujuh, tujuh tujuh tujuh tujuh" -> "triple tujuh, double tujuh, double tujuh",
+    also when it came in whole groups. A comma to the digits around the run. The digits never change."""
     def spoken(m):
-        words, parts = (m.group('d') + m.group('more')).split(), []
-        if words[0].lower() in _DIGITS['en']:
-            parts = [_triples(words)]
-            words = []
-        while words:
-            n = {5: 2}.get(len(words), 3 if len(words) in (3, 6, 7) or len(words) > 8 else 4)
-            parts.append(' '.join(words[:n]))
-            words = words[n:]
         before = m.group('before')
-        return (before.rstrip() + ', ' if before else '') + ', '.join(parts) + (', ' if m.group('after') else '')
+        return (before.rstrip() + ', ' if before else '') + _triples((m.group('d') + m.group('more')).split()) + (', ' if m.group('after') else '')
     text = _GROUPED_RUN.sub(lambda m: _triples(m.group(0).replace(',', '').split()), text)
     return _LONG_RUN.sub(spoken, text)
 
