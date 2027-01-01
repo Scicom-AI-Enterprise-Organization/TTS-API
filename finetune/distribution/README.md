@@ -1,0 +1,46 @@
+# Speech code diagnostics
+
+These offline scripts compare recorded codes with a causal speech model and with its saved takes. Run from the repository root using the decoder training environment with CUDA, Transformers, soxr, torchaudio and the released codec cached. Set `PYTHONPATH=.`. Run `python finetune/distribution/checks.py` for small CPU checks.
+
+Keep the entire working directory private. The inputs, alignments, training examples, code sequences and checkpoints can contain sensitive data. Use a different directory for each study.
+
+## Input
+
+`$D/indexed.json` is a shuffled JSON array of clips for one speaker. Each row has a unique `id`, `speaker`, `text`, an array of integer `tokens` in [0, 65535], a path `wav` to **headerless** little-endian mono PCM16 at 24 kHz, and the starting offset `off` in frames of 480 samples. Set `source` to `early` or `late` from independent delivery records. The optional boolean `overlap` marks known text overlap in the earlier set. Check the original training manifests separately. A decoder split alone cannot establish language model exposure.
+
+`$TAKES` is JSONL with one row per generated take and fields `id`, zero-based take number `k` and nonempty `tokens`. Use a complete matched panel from the early set. The models must share the same special tokens and prompt format. The alignment script uses a multilingual Whisper checkpoint with alignment heads.
+
+## Measurement
+
+```bash
+export PYTHONPATH=.
+P=finetune/distribution
+python "$P/acoustic.py" "$D/indexed.json" "$TAKES"
+python "$P/alignment.py" "$D/indexed.json" "$WHISPER"
+python "$P/usage.py" "$D/indexed.json" "$TAKES" > "$D/usage.jsonl"
+python "$P/teacher.py" "$D/indexed.json" "$SFT" "$D/base.jsonl"
+python "$P/teacher.py" "$D/indexed.json" "$MODEL" "$D/model.jsonl" --sampler
+python "$P/teacher.py" "$D/indexed.json" "$MODEL" "$D/history.jsonl" --sampler --history 5
+python "$P/summarize.py" "$D/model.jsonl"
+python "$P/summarize.py" "$D/model.jsonl" "$D/base.jsonl"
+```
+
+- Acoustic classes are proxies from the common decoded waveform. Quiet means centered RMS below −50 dBFS over 40 ms. Voiced means normalized autocorrelation above 0.4 at a lag from 60 through 320 samples. Other active frames are labeled unvoiced.
+- Each perturbation row measures the same clip after removing five frames on either side. Values are count, nearest-frame disagreement, same-index disagreement, time-aligned log-mel MAE in dB with a 70 dB floor, then eight digit disagreement rates in ascending significance. Noise is white at 60 dB SNR. The entropy array contains the half-sample and full-sample estimates across random offsets, then eight marginal entropies. They measure sensitivity at fixed time. An offset shared across a sequence can be learned from the prefix. Do not deduct those numbers from next-code NLL.
+- The script check uses word sequence similarity of at least 0.6 for the late set. Number spans use Whisper attention and dynamic time warping on spelled-out English and Malay digit runs. These span boundaries are approximate. A code repeat and a repeated word measure different events.
+- Usage reports count a repeat anywhere earlier in the same take. Adjacent repeat denominators include first frames. Run bins are 1, 2, 3, 4 and 5+. Tail is the mass of codes seen at most five times. Sparse bigram entropy is a sample statistic with severe downward bias when most pairs occur once.
+- Teacher forcing scores only speech targets under the full vocabulary. Marginal digit scores condition on emitting speech. Each history uses unrelated earlier recordings. The first and last cuts cover 50 frames each without overlap. The second component of a sampler prefix is 0 for no penalty or 1 for a sign-aware 1.15 penalty on previously used prompt and take tokens, excluding both stop IDs. The first component is temperature. No truncation or generation guard is simulated. Near mass includes the target and valid one-level changes to one digit. Top-50 ties use the best rank. Entropy and loss use natural logs.
+- Each summary gives the frame-weighted mean and the 2.5th and 97.5th percentiles from 2,000 line bootstrap draws. Two score files must have exactly the same input, selection and order. The contrast is first minus second.
+
+## Controlled adaptation
+
+```bash
+python "$P/offsets.py" "$D/indexed.json" "$D/offsets" --epochs 3
+python "$P/fit.py" "$D/offsets/train.jsonl" "$MODEL" "$D/trial" --count "$TRAIN_COUNT"
+python "$P/evaluate.py" "$D/offsets/eval.jsonl" "$MODEL" --folder "$D/trial"
+python "$P/evaluate.py" "$D/held.json" "$MODEL" --blend "$SFT"
+```
+
+Supply the checked late rows alone in `held.json`, in the indexed format. The offset encoder rejects shared normalized text between the two partitions. It advances each waveform by 1–479 samples, zero-pads the tail and keeps the original frame count. Both arms use the same resampling and encoding path. The fixed arm reuses the zero-offset encoding. The shifted arm receives one new offset per epoch. The two training runs reset the random seed, use identical minibatches and train rank-16 adapters on the attention and feed-forward projections for three epochs. Only speech codes contribute to loss. Each optimizer step averages over the actual targets in up to eight clips. The optional `--stream` reads complete blocks while the encoder runs.
+
+Evaluate the final merged checkpoints on stored codes, a fresh unshifted encode, and two held-out offsets. Weight interpolation uses FP32 arithmetic and rounds to BF16 once per mix. Tests on the same held-out lines share uncertainty. Check free generation, termination, digit accuracy and blind listening before considering a deployment.

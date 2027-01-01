@@ -1,0 +1,87 @@
+"""Small CPU checks for frame indexing, repetition penalties and training gradients."""
+
+import unittest
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from fit import Adapter, backward_head, batch
+from teacher import OFFSET, SIZE, STOP, first_use, neighbours, score
+from usage import stats
+
+
+class Checks(unittest.TestCase):
+    def test_boundary(self):
+        codes = np.array([1, 1, 2, 1, 1, 1], dtype=np.int64)
+        x, c = stats([(codes, codes > 0), (codes, codes > 0)])
+        self.assertEqual(c.tolist(), [[6, 4, 3]] * 2)
+        self.assertEqual(x["runs"], [2, 2, 2, 0, 0])
+        self.assertEqual(x["longest"], 3)
+        self.assertEqual(x["bigrams"], 3)
+
+    def test_neighbours(self):
+        y = torch.tensor([0, SIZE - 1, 21845])
+        ids, valid, _ = neighbours(y, 4 ** torch.arange(8))
+        self.assertEqual(valid.sum(1).tolist(), [8, 8, 16])
+        self.assertEqual(set(ids[0][valid[0]].tolist()), {4**j for j in range(8)})
+
+    def test_penalty(self):
+        vocab = OFFSET + SIZE + 2
+        past = torch.tensor([OFFSET + 2, *STOP, OFFSET, OFFSET, OFFSET + 2])
+        first = first_use(past, 3, vocab)
+        mask = first[None, :] < torch.arange(3)[:, None]
+        self.assertFalse(mask[:, STOP].any())
+        self.assertEqual(mask[:, OFFSET].tolist(), [False, True, True])
+        self.assertTrue(mask[:, OFFSET + 2].all())
+        z = torch.full((3, vocab), -40.0)
+        z[:, OFFSET] = 2.0
+        z[:, OFFSET + 2] = -1.0
+        z[:, STOP[0]] = 1.0
+        proj = (
+            F.one_hot(torch.arange(SIZE)[:, None] // (4 ** torch.arange(8)) % 4, 4)
+            .float()
+            .reshape(SIZE, -1)
+        )
+        metrics = score(z, past[-3:] - OFFSET, mask, proj, True, past[-4:-1])
+        self.assertEqual(metrics["adjacent"].tolist(), [0.0, 1.0, 0.0])
+        probs = torch.tensor([2 / 1.15, -1.15, 1.0]).softmax(0)
+        self.assertAlmostEqual(
+            metrics["1_1_exact"][1].item(), probs[0].item(), places=6
+        )
+        self.assertAlmostEqual(
+            metrics["1_1_used"][1].item(), probs[:2].sum().item(), places=6
+        )
+        self.assertEqual(metrics["1_0_same"][0].item(), 0.0)
+
+    def test_grad(self):
+        torch.manual_seed(10)
+        x = torch.randn(771, 8, requires_grad=True)
+        head = torch.nn.Linear(8, 12, bias=False).requires_grad_(False)
+        y = torch.arange(len(x)) % 12
+        ref = F.cross_entropy(head(x), y)
+        grad = torch.autograd.grad(ref, x)[0]
+        loss = backward_head(head, x, y, len(y))
+        torch.testing.assert_close(x.grad, grad)
+        torch.testing.assert_close(loss / len(y), ref)
+
+    def test_merge(self):
+        layer = Adapter(torch.nn.Linear(4, 6), 2)
+        torch.nn.init.normal_(layer.b)
+        x = torch.randn(7, 4)
+        expected = layer(x)
+        torch.testing.assert_close(layer.merge()(x), expected)
+
+    def test_targets(self):
+        # Echo the input positions to verify which hidden states predict the labels.
+        def echo(input_ids, use_cache):
+            return SimpleNamespace(last_hidden_state=input_ids)
+
+        model = SimpleNamespace(model=echo)
+        h, y = batch(model, [([9, 10], [5, 6]), ([11], [7])], device="cpu")
+        self.assertEqual(h.tolist(), [10, OFFSET + 5, 11])
+        self.assertEqual(y.tolist(), [OFFSET + 5, OFFSET + 6, OFFSET + 7])
+
+
+if __name__ == "__main__":
+    unittest.main()
