@@ -232,7 +232,7 @@ _VALUE.update({'oh': '0', 'sifar': '0', '零': '0', '〇': '0'}, **{c: str(i) fo
 
 def code_changed(codes, normalized):
     """True when the reply does not say every one of `codes` digit by digit ("sixty nine thirty
-    seven" for 6937, a digit lost, two digits swapped)."""
+    seven" for 6937, a digit lost or said twice, two digits swapped)."""
     said, times = [], 1
     for w in re.findall(r'[a-z]+|\d|[零〇一二三四五六七八九]|[^\W\d_]', normalized.lower()):
         if w in ('double', 'triple'):
@@ -240,10 +240,15 @@ def code_changed(codes, normalized):
             continue
         said.append((_VALUE.get(w) or (w if w.isdigit() else '|')) * times)
         times = 1
-    said, at = ''.join(said), 0
-    for code in codes:
-        at = said.find(code, at)
+    said, end = ''.join(said), 0
+    for code, after in zip(codes, [*codes[1:], None]):
+        at = said.find(code, end)
+        # one equal digit too many on either side ("55555" said with six fives), unless it is the code next to it
+        while at >= 0 and ((at > end and said[at - 1] == code[0])
+                           or (said[at + len(code):at + len(code) + 1] == code[-1]
+                               and not (after and said.startswith(after, at + len(code))))):
+            at = said.find(code, at + 1)
         if at < 0:
             return True
-        at += len(code)
+        end = at + len(code)
     return False

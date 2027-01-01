@@ -240,3 +240,17 @@ def test_the_call_decides_in_longer_sentences_too():
     ask = ('Boleh beri empat digit terakhir IC?',)
     assert dictation_words('Okay, 53-63.', ask, [], AGENT) == 'Okay, 5 3 6 3.'
     assert dictation_words('Saya tidak jumpa 2024 dalam sistem.', ask, [], AGENT) == 'Saya tidak jumpa 2 0 2 4 dalam sistem.'
+
+
+@pytest.mark.parametrize('codes, reply, bad', [
+    (['55555'], 'Your code is five five five five five and expires in two minutes.', False),
+    (['55555'], 'Your code is five five five five five five and expires in two minutes.', True),
+    (['55555'], 'Kod anda lima lima lima lima dan sah untuk dua minit.', True),
+    (['0012222'], 'It is zero zero one two two two two.', False),
+    (['0012222'], 'It is zero zero zero one two two two two.', True),
+    (['5555', '5555'], 'five five five five, five five five five', False),
+    (['5555', '5555'], 'five five five five, five five five five five', True),
+    (['1835', '5111'], 'one eight three five, five one one one', False),
+])
+def test_code_with_a_digit_too_many_or_too_few(codes, reply, bad):
+    assert code_changed(codes, reply) == bad
