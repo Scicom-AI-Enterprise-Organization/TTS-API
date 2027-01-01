@@ -70,20 +70,28 @@ def test_digits_never_change(words, n):
     ('www.example.com', 'triple w dot example dot com', 'triple w dot example dot com'),
     ('A double room for 2.', 'A double room for two.', 'A double room for two.'),
     ('The Double 11.11 sale', 'The Double 11.11 sale', 'The Double 11.11 sale'),
+    ('Code 55555.', 'Code triple\u2011five double\u2011five.', 'Code five five five five five.'),
+    ('You said double seven, code 888.', 'You said double seven, code triple eight.', 'You said double seven, code eight eight eight.'),
+    ('You said double seven, 77.', 'You said double seven, double seven.', 'You said double seven, seven seven.'),
     ('You said double seven, 8?', 'You said double seven, eight?', 'You said double seven, eight?'),      # the text's own words
 ])
 def test_llm_shorthand_becomes_digits(text, reply, out):
     assert digits_as_stated(text, reply) == out
 
 
-def test_shorthand_stays_when_the_prompt_asks_for_it():
-    assert digits_as_stated('Code 777.', 'Code triple seven.', 'say triple for three equal digits') == 'Code triple seven.'
-
-
 @pytest.mark.parametrize('text, reply, bad', [
     ('Your code is 55555.', 'Your code is five five five five.', True),
     ('Your code is 55555.', 'Your code is five five five five five five.', True),
     ('Your code is 55555.', 'Your code is five five, five five five.', False),
+    ('Your code is 55555.', 'Your code is five five.', True),
+    ('Your code is 55555.', 'Your code is five five six five five.', True),
+    ('Your code is 55555.', 'Your code is five five five five five six.', True),
+    ('Your codes are 55555 and 55555.', 'Your codes are five five five five five.', True),
+    ('Your codes are 55555 and 55555.', 'Your codes are five five five five five and five five five five five.', False),
+    ('Your code is 10000.', 'Your code is one zero zero zero.', True),
+    ('Your code is 10000.', 'Your code is one zero zero zero zero.', False),
+    ('Your code is 10000.', 'Your code is ten thousand.', False),
+    ('Your code is 55555, bill 100.', 'Your code is five five five five five, bill one hundred.', False),
     ('Nombor anda 77777777.', 'Nombor anda tujuh tujuh tujuh tujuh tujuh tujuh tujuh satu.', True),
     ('Nombor anda 0012222.', 'Nombor anda kosong kosong satu dua dua dua dua.', False),
     ('Nombor anda 0012222.', 'Nombor anda kosong kosong satu dua dua dua.', True),

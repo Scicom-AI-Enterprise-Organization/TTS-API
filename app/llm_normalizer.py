@@ -1036,7 +1036,7 @@ def _digit_parts(chain):
 _LONG_GROUPS = re.compile(r'(?<![\d,.])\+?(?:0|60)\d*(?:[ -]\d{2,})+(?![\d,.]\d)')      # a phone the rule did not know
 
 
-_MULTIPLIER = re.compile(r'(?i)(?<![a-z])(double|triple)[\s-]+({}|\d(?![\d.,]\d|\d))(?![a-z])'.format('|'.join(_DIGIT_VALUE)))
+_MULTIPLIER = re.compile(r'(?i)(?<![a-z])(double|triple)[\s\-\u2010-\u2015\u2212]+({}|\d(?![\d.,]\d|\d))(?![a-z])'.format('|'.join(_DIGIT_VALUE)))
 
 
 def _undouble(text):
@@ -1044,42 +1044,49 @@ def _undouble(text):
     return _MULTIPLIER.sub(lambda m: ' '.join([m.group(2)] * (2 if m.group(1).lower() == 'double' else 3)), text)
 
 
-def digits_as_stated(text, normalized, prompt=None):
-    """The reply with every digit said: the LLM's own "triple seven" becomes "seven seven seven". Left
-    alone when the text itself, or the caller's prompt, says double or triple."""
-    if _MULTIPLIER.search(text) or re.search(r'(?i)\b(?:double|triple)\b', prompt or ''):
-        return normalized
-    return _undouble(normalized)
+def digits_as_stated(text, normalized):
+    """The reply with every digit said: the LLM's own "triple seven" becomes "seven seven seven", whatever
+    the caller's prompt says. Only the words of the text itself stay, each as often as it has them."""
+    key = lambda m: (m.group(1).lower(), _DIGIT_VALUE.get(m.group(2).lower(), m.group(2)))
+    own = [key(m) for m in _MULTIPLIER.finditer(text)]
+
+    def spoken(m):
+        if key(m) in own:
+            own.remove(key(m))
+            return m.group(0)
+        return _undouble(m.group(0))
+    return _MULTIPLIER.sub(spoken, normalized)
 
 
 _SHORT_NUMBER = re.compile(r'(?<![\d.,])(?<!RM)(?<!RM )\d{5,8}(?!\d|[.,]\d)')
 
 
-def _equal_run_changed(text, normalized):
-    """A number of five to eight digits with four or more equal ones in a row is read digit by digit
-    in the reply, but not with exactly those digits: "55555" said with four fives. Read as an amount
-    it passes."""
-    if _HAN_CHAR.search(normalized):
-        return False
-    chains = [''.join(_digit_parts(m.group(0))) for m in _DIGIT_CHAIN.finditer(_undouble(normalized))]
+# a number read as an amount, "fifty five thousand": then it is not read digit by digit
+_SCALE_WORD = re.compile(r'(?i)(?<![a-z])(?:\w+ty|hundred|thousand|million|billion|puluh|\w*ratus|\w*ribu|\w*juta|bilion)(?![a-z])')
+
+
+def _equal_runs(text, normalized):
+    """The numbers of five to eight digits with four or more equal ones in a row that the reply must
+    hand back digit by digit, as {start: (end, digits)}: an equal digit is the one that gets lost. In a
+    reply that reads something as an amount only those it clearly reads digit by digit."""
+    runs = {}
+    chains = ''.join(' ' + ''.join(_digit_parts(m.group(0))) for m in _DIGIT_CHAIN.finditer(normalized))
     for m in _SHORT_NUMBER.finditer(text):
-        number, same = m.group(0), re.search(r'(\d)\1{3,}', m.group(0))
-        if not same or (number.endswith('000') and number.strip('0')):           # a round amount
-            continue
-        exact = re.compile(rf'(?<!{number[0]}){number}(?!{number[-1]})')
-        if not any(exact.search(c) for c in chains) and any(same.group(1) * 3 in c for c in chains):
-            return True
-    return False
+        same = re.search(r'(\d)\1{3,}', m.group(0))
+        if same and (not _SCALE_WORD.search(normalized) or same.group(1) * 3 in chains):
+            runs[m.start()] = (m.end(), m.group(0))
+    return runs
 
 
 def _long_number_changed(text, normalized):
     """A number of nine digits or more that is read digit by digit (written in digits, or
     already in words) is not in the reply with exactly those digits, or not in the text's order,
-    or the reply has a digit next to it that the text does not have there."""
+    or the reply has a digit next to it that the text does not have there. Shorter numbers with a
+    long run of one digit too (_equal_runs)."""
     if _HAN_CHAR.search(normalized):
         return False
     text, normalized = _undouble(text), _undouble(normalized)
-    need = {}
+    need = _equal_runs(text, normalized)
     for r in (_READ_BACK, _LONG_GROUPS):
         for m in r.finditer(text):
             run = re.sub(r'\D', '', m.group(0))
@@ -1142,7 +1149,7 @@ def rejected_reason(text, normalized, prompt=None, keep=(), clocks=(), number_la
                 return 'postcode changed'
     if re.search('[஀-௿]', text):
         return None
-    changed = not free and (_long_number_changed(text, normalized) or _equal_run_changed(text, normalized))
+    changed = not free and _long_number_changed(text, normalized)
     if not re.search(r'\d', text):               # an IC is already in words here
         return 'read-back digits changed' if changed else None
     if not re.search(r'\d', normalized) and not _NUMBER_WORD.search(normalized):
@@ -1223,7 +1230,7 @@ async def llm_normalize(text, base_url=None, api_key=None, model=None, timeout=N
     normalized = parse_normalized(content)
     if normalized is None:
         raise LLMNormalizerError(f'unusable reply from model: {content[:500]!r}')
-    normalized = digits_as_stated(text, mail_words(malay_hundreds(text, normalized)), prompt)
+    normalized = digits_as_stated(text, mail_words(malay_hundreds(text, normalized)))
     # a clock, postcode or unit-number reading handed to the LLM must come back as given
     # (clock_hint, postcode_hint, unit_hint), and Malay numbers in Malay (number_language)
     reason = rejected_reason(text, normalized, prompt, keep, [s for _, s in clock_readings(text)],
