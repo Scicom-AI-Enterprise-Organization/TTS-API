@@ -44,3 +44,15 @@ python "$P/evaluate.py" "$D/held.json" "$MODEL" --blend "$SFT"
 Supply the checked late rows alone in `held.json`, in the indexed format. The offset encoder rejects shared normalized text between the two partitions. It advances each waveform by 1–479 samples, zero-pads the tail and keeps the original frame count. Both arms use the same resampling and encoding path. The fixed arm reuses the zero-offset encoding. The shifted arm receives one new offset per epoch. The two training runs reset the random seed, use identical minibatches and train rank-16 adapters on the attention and feed-forward projections for three epochs. Only speech codes contribute to loss. Each optimizer step averages over the actual targets in up to eight clips. The optional `--stream` reads complete blocks while the encoder runs.
 
 Evaluate the final merged checkpoints on stored codes, a fresh unshifted encode, and two held-out offsets. Weight interpolation uses FP32 arithmetic and rounds to BF16 once per mix. Tests on the same held-out lines share uncertainty. Check free generation, termination, digit accuracy and blind listening before considering a deployment.
+
+## Pause placement
+
+Build one private JSONL file per model and one for the recorded lines. For each take, call `pauses.measure(db, windows, marks)` and add the line index `i` and take index `k` to its result. Give the reference one row per line. The list `db` holds 20 ms RMS levels in dBFS every 10 ms. For each pair of adjacent script words, supply a window from the end of one aligned word to the beginning of the next in 10 ms units. Label the intervening text `comma`, `period`, `other` for other punctuation, or `none`. Use the same alignment method for all voices.
+
+The detector uses a threshold 30 dB below each line's 95th percentile level. It records internal gaps of at least 60 ms and counts long pauses from 250 ms. A gap's midpoint selects the nearest inter-word span within 30 ms, or falls into the unmarked category. The second analysis expands the tolerance to 100 ms. These labels estimate placement. They cannot establish why the speaker paused.
+
+```bash
+python "$P/pauses.py" "$D/reference.jsonl" "$D/live.jsonl" "$D/candidate.jsonl"
+```
+
+Durations are milliseconds. Residual duration includes short gaps. Each line has equal weight. Signed differences and absolute errors are computed against the reference per take, then averaged over takes within line. Placement errors count marked boundaries with a long pause on only one side, once per boundary. The live comparison subtracts the corresponding live statistic on the same lines. Bootstrap intervals resample whole lines.

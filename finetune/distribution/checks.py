@@ -7,11 +7,34 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from fit import Adapter, backward_head, batch
+from pauses import compare, measure
 from teacher import OFFSET, SIZE, STOP, first_use, neighbours, score
 from usage import stats
 
 
 class Checks(unittest.TestCase):
+    def test_pauses(self):
+        # Outer silence and 50 ms gaps do not enter the internal pause count.
+        db = (
+            [-90] * 8
+            + [0] * 20
+            + [-90] * 25
+            + [0] * 20
+            + [-90] * 5
+            + [0] * 15
+            + [-90] * 12
+        )
+        row = measure(db, [(28, 53), (73, 78)], ["comma", "period"])
+        self.assertEqual(row["g"], [[250, "comma", 0, "comma"]])
+        self.assertEqual((row["total"], row["before"], row["after"]), (1060, 80, 120))
+        clean = {**row, "g": []}
+        r = compare({0: {0: row}}, {0: {0: row, 1: clean}})[0]
+        self.assertEqual(
+            (r["delta_long"], r["abs_inside"], r["missed_marked"]), (-0.5, 125, 0.5)
+        )
+        with self.assertRaises(ValueError):
+            compare({0: {0: row}}, {1: {0: row}})
+
     def test_boundary(self):
         codes = np.array([1, 1, 2, 1, 1, 1], dtype=np.int64)
         x, c = stats([(codes, codes > 0), (codes, codes > 0)])
