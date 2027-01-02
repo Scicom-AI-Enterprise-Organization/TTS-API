@@ -338,6 +338,7 @@ def test_an_amount_next_to_a_label_is_not_a_code(text):
     ('The payment for which the reference number is 1028834000 has cleared.', '1028834000'),
     ('Untuk bayaran pada hari ini nombor rujukan anda ialah 1028834000.', '1028834000'),
     ('2027 ialah kod diskaun anda untuk pembelian seterusnya.', '2027'), ('Baik, 1500 ialah kod ganjaran anda.', '1500'),
+    ('10000 adalah kod bonus anda.', '10000'),
     ('Your bill account number is 1028834000.', '1028834000'), ('The payment for account number 1028834000 is late.', '1028834000'),
     ('Nombor akaun bil anda 1028834000.', None)])
 def test_a_label_still_makes_a_code(text, code):

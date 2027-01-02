@@ -1261,7 +1261,8 @@ class TestCountWords:
         assert len(spans) == 1 and spans[0] in out
 
     @pytest.mark.parametrize('text', [
-        'For ticket 12345 customers can call us.', 'Ticket ref. 12345 points to a billing issue.', 'Error 10054 points to a connection issue.',
+        'For ticket 12345 customers can call us.', 'For ticket # 12345 customers can request a refund.',
+        'Your old ticket number was 12345 customers can still use it.', 'Ticket ref. 12345 points to a billing issue.', 'Error 10054 points to a connection issue.',
         'It shows 10054 points to a fault.', 'Ticket No. 12345 points to a billing issue.', 'Untuk akaun no. 12345 pelanggan perlu tunggu.',
         'For hotline 15999 customers can call anytime.', 'Untuk akaun 12345 pelanggan perlu tunggu.', 'Hubungi 15999 pelanggan boleh bercakap.',
         'In 2024 customers paid less.', 'By 2024 customers paid less.', 'From 2020 to 2024 customers paid less.', 'Pada tahun 2024 pelanggan membayar kurang.', 'Your order number is 12345 people say.', 'You have 12 points.',

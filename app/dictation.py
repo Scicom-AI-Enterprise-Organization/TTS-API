@@ -108,8 +108,9 @@ _CODE_NAME = rf'(?:(?:{_KIND} )?(?:codes?|kod)(?: (?:pos|pengesahan|rujukan|prom
 _CODE_BEFORE = re.compile(
     rf'(?i)(?<![a-z-]){_CODE_NAME}(?:nya)?(?P<link>[:,]|(?: (?:number|no\.?|is|was|as|ialah|adalah|iaitu|anda|awak|encik|puan|cik|tuan|saya|'
     r'you|we|i|me|have|gave|sent|entered|beri|berikan|hantar|masukkan|ini|itu|tadi|yang|that)){1,6}:?)? ?$')
-_CODE_BEHIND = re.compile(rf'(?i) (?:is|was|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])(?! (?:of|for|limit|had|discount|'
-                          r'balance|amount|value|price|fee|charge|total|count|quota|prize|reward|bonus)(?![a-z]))')        # English only: "kod diskaun" is the code itself
+# In English the noun after the label is what is meant ("the promo code discount"); in Malay the label comes first ("kod diskaun", "kod bonus").
+_CODE_BEHIND = re.compile(rf'(?i) (?:(?P<en>is|was)|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])(?! (?:of|for|limit|had)(?![a-z]))'
+                          r'(?(en)(?! (?:discount|balance|amount|value|price|fee|charge|total|count|quota|prize|reward|bonus)(?![a-z])))')
 _CODE_GOES_ON = re.compile(r'(?i) (?:sah|telah|sudah|akan|hanya|expires|has|will|which|that|yang|but|tetapi|so|jadi|if|when|while|because|valid|only|'
                            r'jika|kalau|apabila|bila|kerana|sebab|seperti|supaya)(?![a-z])')
 _COUNTED = re.compile(r'(?i) ?(?:ringgit|sen|dollars?|points?|mata|customers?|pelanggan|users?|pengguna|units?|people|orang|times|kali|views?|'

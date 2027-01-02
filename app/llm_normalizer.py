@@ -743,8 +743,8 @@ _COUNT = re.compile(rf'(?i){_AMOUNT_BEFORE}(?<!\d )(?P<n>\d{{1,3}}(?:,\d{{3}})+|
 _NOT_A_COUNT = re.compile(
     r'(?i)(?<![a-z])(?:accounts?|akaun|acc\.?|tickets?|tiket|orders?|pesanan|reference|rujukan|ref\.?|numbers?|nombor|no\.?|num\.?|codes?|kod|id|pin|otp|tac|'
     r'password|invoice|invois|inv\.?|error|ralat|version|versi|case|kes|reports?|laporan|serial|siri|booking|tempahan|tracking|policy|polisi|postcode|poskod|call|dial|dail|hubungi|'
-    r'telefon|phone|hotline|talian|line|extension|ext\.?|sambungan|whatsapp|channel|saluran|sms|year|tahun|in|since|sejak|model|room|bilik|block|blok|lot|unit|page|form|borang)[:#]?'
-    r'(?: (?:is|ialah|adalah|anda|awak|ini|itu))*[:,]? ?$')
+    r'telefon|phone|hotline|talian|line|extension|ext\.?|sambungan|whatsapp|channel|saluran|sms|year|tahun|in|since|sejak|model|room|bilik|block|blok|lot|unit|page|form|borang)(?: ?[:#])?'
+    r'(?: (?:is|was|ialah|adalah|anda|awak|ini|itu))*[:,]? ?$')
 
 
 def count_words(text, lang, spans=None):
