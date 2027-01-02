@@ -265,6 +265,11 @@ def test_code_with_a_digit_too_many_or_too_few(codes, reply, bad):
     ('1500 is your verification code.', '1500'), ('Your account number: 7000000.', '7000000'),
     ('Kod anda ialah 2024.', '2024'), ('Nombor rujukan anda ialah 1028834000, betul?', '1028834000'),
     ('OTP anda 50010 dan sah untuk 2 minit.', '50010'), ('Nombor akaun puan 2024, betul ke?', '2024'),
+    ('Your reference number is 1028834000 if you need to call back.', '1028834000'),
+    ('Nombor rujukan anda ialah 1028834000 seperti yang tertera pada bil.', '1028834000'),
+    ('Your OTP is 1500 valid for five minutes.', '1500'), ('Kod OTP anda 2024 hanya sah selama lima minit.', '2024'),
+    ('Your one-time password is 2000.', '2000'), ('The price for order number 2000 is fixed.', '2000'),
+    ('Your balance is RM50 and your code is 10000.', '10000'), ('Just to confirm your reference number is 10000, right?', '10000'),
     ('10000 ialah kod pengesahan anda.', '10000'), ('OTP anda 100000 sah untuk 5 minit.', '100000'),
 ])
 def test_a_labelled_number_is_a_code(prompt, text, code):
@@ -276,6 +281,9 @@ def test_a_labelled_number_is_a_code(prompt, text, code):
     'Your account has 10000 points.', 'Your order of 5000 units is on the way.', 'The report for 2024 is ready.',
     'Your account was opened in 2024.', 'There are 1500 tickets left.', 'The number of customers is 10000.',
     'Use the code to get 5000 points.', 'Enter the code within 300 seconds.', 'We sent the code to 2000 customers.',
+    'The price after applying the promo code is 1500.', 'Diskaun bagi setiap kod ialah 100.', 'The discount with this code is 500.',
+    'The number of customers who used this code is 300.', 'The time to enter your code is 120 to 180 seconds.',
+    'Harga selepas guna kod promosi ialah 1500.', 'Masa untuk masukkan kod ialah 300.', 'The maximum length of the code is 100.',
     'The ticket is 300.', 'Your order total is 1500.', 'The code is 300 characters long.', 'Your code costs 500.',
     'Laporan 2024 sudah siap.', 'Harga kod itu 300.', 'Bilangan kod ialah 300.', 'Kod itu 2000 aksara.',
     'Masukkan kod dalam masa 300 saat.', '2000 is the code limit.', 'Ada 1500 tiket lagi.', 'Baki akaun anda ialah 10000.',
@@ -293,3 +301,15 @@ def test_codes_stay_in_the_order_of_the_text():
 
 def test_a_prompt_that_says_otherwise_decides():
     assert dictation_words('Your code is 10000.', (), [], 'This is a price.') == 'Your code is 10000.'
+
+
+@pytest.mark.parametrize('text, said, want', [
+    ('Your account number is 1028834000 and your temporary PIN is 1-2-3-4.',
+     'Your account number is one zero two eight eight three four zero zero zero and your temporary PIN is one two three four.', ['1028834000', '1234']),
+    ('Your code is 10000 and your PIN is 1-2-3-4.', 'Your code is one zero zero zero zero and your PIN is one two three four.', ['10000', '1234']),
+    ('Your PIN is 1-2-3-4 and your code is 1234000.', 'Your PIN is one two three four and your code is one two three four zero zero zero.', ['1234', '1234000']),
+])
+def test_codes_of_two_passes_stay_in_the_order_of_the_text(text, said, want):
+    codes = []
+    dictation_words(text, (), codes, AGENT)
+    assert codes == want and not code_changed(codes, said)

@@ -104,26 +104,57 @@ _CLOCK_CUE = re.compile(r"(?i)(?<![a-z])(?:pukul|jam|time|masa|waktu|hours?|hrs|
 # words that name a code count: "ticket", "order" and "account" need "number" with them ("the ticket is 300").
 _NO = r'(?:numbers?|no\.?|num|id)'
 _KIND = r'(?:accounts?|akaun|ticket|tiket|reference|rujukan|ref|orders?|pesanan|serial|siri|case|kes|reports?|laporan|tracking|booking|tempahan|invoice|invois|customer|pelanggan)'
-_CODE_NAME = rf'(?:(?:{_KIND} )?(?:codes?|kod)(?: (?:pos|pengesahan|rujukan|promosi|keselamatan))?|otp|tac|pin|{_KIND} {_NO}|(?:nombor|no\.?|id) {_KIND})'
+_CODE_NAME = rf'(?:(?:{_KIND} )?(?:codes?|kod)(?: (?:pos|pengesahan|rujukan|promosi|keselamatan))?|otp|tac|pin|(?:one[- ]time )?password|kata laluan|{_KIND} {_NO}|(?:nombor|no\.?|id) {_KIND})'
 _CODE_BEFORE = re.compile(
     rf'(?i)(?<![a-z-]){_CODE_NAME}(?:nya)?(?:[:,]|(?: (?:number|no\.?|is|was|as|ialah|adalah|iaitu|anda|awak|encik|puan|cik|tuan|saya|'
     r'you|have|gave|ini|itu|tadi)){1,4}:?)? ?$')
 _CODE_BEHIND = re.compile(rf'(?i) (?:is|was|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])(?! (?:of|for|limit|had)(?![a-z]))')
-_CODE_GOES_ON = re.compile(r'(?i) (?:sah|telah|sudah|akan|expires|has|will|which|that|yang|but|tetapi|so|jadi)(?![a-z])')
-_WORTH = re.compile(r'(?i)(?<![a-z])(?:price|cost|fee|harga|caj|yuran|amount|jumlah|total|bilangan|number of|how many|berapa)(?: [a-z]+){0,3} ?$')
+_CODE_GOES_ON = re.compile(r'(?i) (?:sah|telah|sudah|akan|hanya|expires|has|will|which|that|yang|but|tetapi|so|jadi|if|when|while|because|valid|only|'
+                           r'jika|kalau|apabila|bila|kerana|sebab|seperti|supaya)(?![a-z])')
+_COUNTED = re.compile(r'(?i) ?(?:ringgit|sen|dollars?|points?|mata|customers?|pelanggan|users?|pengguna|units?|people|orang|times|kali|views?|'
+                      r'million|billion|juta|bilion|ribu|thousand)(?![a-z])')
+_RANGE = re.compile(r'(?i) ?(?:to|until|hingga|sampai|ke|-|–) ?(?:RM ?)?\d')
+_COPULA = re.compile(r'(?i)(?<![a-z])(?:is|was|ialah|adalah)(?![a-z])')
+_CLAUSE = re.compile(r'(?i)[,;:.?!]\s|(?<![a-z])(?:and|but|so|dan|tetapi|jadi)(?![a-z])')
+# "the price after applying the promo code is 1500", "diskaun bagi setiap kod ialah 100": the number belongs to the first noun
+_WORTH = re.compile(
+    r'(?i)(?<![a-z])(?:prices?|costs?|fees?|harga|caj|charges?|yuran|amount|jumlah|total|sum|bilangan|number of|how many|how much|berapa|'
+    r'discount|diskaun|rebate|rebat|savings?|values?|nilai|worth|balance|baki|credits?|kredit|points?|mata|limit|had|minimum|maximum|maksimum|'
+    r'length|panjang|duration|tempoh|(?:time|masa) (?:to|for|limit|left|untuk|bagi)|customers?|pelanggan (?:yang|dengan)|'
+    r'after|selepas|per|each|every|setiap|using|who)(?![a-z])')
+_WORTH_OF_IT = re.compile(rf'{_WORTH.pattern} ?$')
 _LONG_NUMBER = re.compile(_NUMBER.pattern.replace('{3,8}', '{3,16}'))
 
 
 def _labelled(m):
     """Does the sentence itself call the number of match `m` a code?"""
-    if len(m.group(0)) > 8 and not m.group(0).endswith('000'):
+    long = len(m.group(0)) > 8
+    if long and not m.group(0).endswith('000'):
         return False                            # the reply check has these
-    before = m.string[:m.start()]
+    before, text, end = m.string[:m.start()], m.string, m.end()
+    if _RANGE.match(text, end):
+        return False                            # "120 to 180 seconds"
     label = _CODE_BEFORE.search(before)
-    if label:
-        return (not _WORTH.search(before[:label.start()])
-                and bool(_AFTER_CODE.match(m.string, m.end()) or _CODE_GOES_ON.match(m.string, m.end())))
-    return bool(_CODE_BEHIND.match(m.string, m.end())) and not _QUANTITY.search(before.rstrip())
+    if not label:
+        return bool(_CODE_BEHIND.match(text, end)) and not _QUANTITY.search(before.rstrip())
+    if long:
+        return not _COUNTED.match(text, end)
+    subject = _CLAUSE.split(before[:label.start()])[-1]
+    if _WORTH_OF_IT.search(subject) or _COPULA.search(label.group(0)) and _WORTH.search(subject):
+        return False
+    return bool(_AFTER_CODE.match(text, end) or _CODE_GOES_ON.match(text, end))
+
+
+def _in_order(text, codes):
+    """`codes` in the order `text` says them: each pass of dictation_words() adds its own at the end."""
+    free, found = text, []
+    for code in sorted(codes, key=len, reverse=True):
+        m = re.search(rf'(?<![^\W_])(?<!\d ){" ".join(code)}(?![^\W_])(?! \d)', free) or re.search(rf'(?<![^\W_]){" ".join(code)}(?![^\W_])', free)
+        if not m:
+            return list(codes)
+        found.append((m.start(), code))
+        free = free[:m.start()] + '|' * len(m.group(0)) + free[m.end():]
+    return [code for _, code in sorted(found)]
 
 
 _TWO_PAIRS = re.compile(r'(?<![\w.,/:-])(\d\d)-(\d\d)(?![\w/:-])(?!\.\d)')         # "Okay, 53-63."
@@ -255,7 +286,9 @@ def dictation_words(text, context=(), codes=None, prompt=None):
         if bare and _says_code(turns):
             parts[i] = _TWO_PAIRS.sub(lambda m: _spaced(m.group(1) + m.group(2), codes), parts[i])
         turns.append(part)
-    return ''.join(parts)
+    text = ''.join(parts)
+    codes[:] = _in_order(text, codes)
+    return text
 
 
 _VALUE = {w: str(i % 10) for i, w in enumerate(
