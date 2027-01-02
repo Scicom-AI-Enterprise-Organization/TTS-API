@@ -108,11 +108,10 @@ _CODE_NAME = rf'(?:(?:{_KIND} )?(?:codes?|kod)(?: (?:pos|pengesahan|rujukan|prom
 _CODE_BEFORE = re.compile(
     rf'(?i)(?<![a-z-]){_CODE_NAME}(?:nya)?(?P<link>[:,]|(?: (?:number|no\.?|is|was|as|ialah|adalah|iaitu|anda|awak|encik|puan|cik|tuan|saya|'
     r'you|we|i|me|have|gave|sent|entered|beri|berikan|hantar|masukkan|ini|itu|tadi|yang|that)){1,6}:?)? ?$')
-_CODE_BEHIND = re.compile(rf'(?i) (?:is|was|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])'
-                          r'(?P<rest>(?: (?:anda|awak|encik|puan|cik|tuan|saya|ini|itu|now|today|sekarang|here|okay|ok|ya|right|betul|kan))*)(?= ?(?:$|[,.;:?!"\')]))')
+_CODE_BEHIND = re.compile(rf'(?i) (?:is|was|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])(?! (?:of|for|limit|had|discount|'
+                          r'balance|amount|value|price|fee|charge|total|count|quota|prize|reward|bonus|diskaun|baki|jumlah|nilai|harga|caj|yuran|ganjaran)(?![a-z]))')
 _CODE_GOES_ON = re.compile(r'(?i) (?:sah|telah|sudah|akan|hanya|expires|has|will|which|that|yang|but|tetapi|so|jadi|if|when|while|because|valid|only|'
                            r'jika|kalau|apabila|bila|kerana|sebab|seperti|supaya)(?![a-z])')
-_CODE_BEHIND_ON = re.compile(_CODE_BEHIND.pattern.split('(?P<rest>')[0] + '(?:' + _CODE_GOES_ON.pattern[4:] + '| (?:and|dan|in|dalam|on|pada|to|untuk masuk)(?![a-z]))')
 _COUNTED = re.compile(r'(?i) ?(?:ringgit|sen|dollars?|points?|mata|customers?|pelanggan|users?|pengguna|units?|people|orang|times|kali|views?|'
                       r'million|billion|juta|bilion|ribu|thousand)(?![a-z])')
 _RANGE = re.compile(r'(?i) ?(?:to|until|hingga|sampai|ke|-|–) ?(?:RM ?)?\d')
@@ -120,7 +119,7 @@ _CLAUSE = re.compile(r'(?i)[,;:.?!]\s|(?<![a-z])(?:and|but|so|dan|tetapi|jadi)(?
 _PRICE_OF = re.compile(r'(?i)(?<![a-z])(?:prices?|costs?|fees?|harga|caj|yuran|amount|jumlah|total|bilangan|number of|how many|berapa|nilai|value) ?$')
 # "Your outstanding amount for this account number is 1028834000": the amount is what the number is, the label only says whose.
 _AMOUNT_FOR = re.compile(r'(?i)(?<![a-z])(?:amount|balance|bill|payment|refund|fees?|charges?|total|cost|price|deposit|debt|jumlah|baki|bil|bayaran|'
-                         r'tunggakan|caj|yuran|harga|kos|nilai)(?: [a-z]+){0,2} (?:for|of|on|in|under|to|bagi|untuk|pada|dalam|di bawah)(?![a-z])')
+                         r'tunggakan|caj|yuran|harga|kos|nilai)(?: [a-z]+){0,2} (?:for|of|on|in|under|to|bagi|untuk|pada|dalam|di bawah)(?: (?:this|that|the|your|my|our|his|her|their))? ?$')
 # What may come before the label in its clause. In "the refund for this booking number is 1500" and "the last time you changed
 # your PIN was 2024" the number belongs to the refund and the time, and no list of such nouns is ever complete: so the clause
 # has to be about the code, with nothing in front of it but these. Anything else is left to the LLM, as before.
@@ -142,7 +141,7 @@ def _labelled(m):
     if _RANGE.match(text, end):
         return False                            # "120 to 180 seconds"
     label = _CODE_BEFORE.search(before)
-    behind = not label and (_CODE_BEHIND.match(text, end) or _CODE_BEHIND_ON.match(text, end))
+    behind = not label and _CODE_BEHIND.match(text, end)
     if not label and not behind:
         return False
     subject = _CLAUSE.split(before[:label.start()] if label else before)[-1]

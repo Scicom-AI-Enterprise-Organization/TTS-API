@@ -333,6 +333,10 @@ def test_an_amount_next_to_a_label_is_not_a_code(text):
 @pytest.mark.parametrize('text, code', [
     ('1500 is your PIN.', '1500'), ('2024 is your verification code, okay?', '2024'), ('10000 ialah kod pengesahan anda.', '10000'),
     ('2024 is your verification code and it expires soon.', '2024'), ('1500 is your PIN which expires today.', '1500'),
+    ('1028834000 is your account number with us.', '1028834000'), ('1028834000 ialah nombor rujukan anda untuk semakan.', '1028834000'),
+    ('1500 is your PIN until you change it.', '1500'), ('2024 ialah kod pengesahan anda dan ia sah selama lima minit.', '2024'),
+    ('The payment for which the reference number is 1028834000 has cleared.', '1028834000'),
+    ('Untuk bayaran pada hari ini nombor rujukan anda ialah 1028834000.', '1028834000'),
     ('Your bill account number is 1028834000.', '1028834000'), ('The payment for account number 1028834000 is late.', '1028834000'),
     ('Nombor akaun bil anda 1028834000.', None)])
 def test_a_label_still_makes_a_code(text, code):

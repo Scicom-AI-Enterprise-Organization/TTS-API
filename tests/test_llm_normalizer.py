@@ -1248,6 +1248,11 @@ class TestCountWords:
         ('It is for 1000 to 2000 users.', 'en', 'It is for one thousand to two thousand users.'),
         ('You have 2000 points.', 'en', 'You have two thousand points.'),
         ('Anda ada 2024 mata.', 'ms', 'Anda ada dua ribu dua puluh empat mata.'),
+        ('Loyalty program members earn 1000 bonus points.', 'en', 'Loyalty program members earn one thousand bonus points.'),
+        ('Rewards program members receive 1000 points.', 'en', 'Rewards program members receive one thousand points.'),
+        ('Akaun anda telah guna 1000 unit.', 'en', 'Akaun anda telah guna seribu unit.'),
+        ('It is on your account. 1000 points were added.', 'en', 'It is on your account. one thousand points were added.'),
+        ('You have 12345 points to spend.', 'en', 'You have twelve thousand three hundred forty five points to spend.'),
         ('Viewed 1500000 times.', 'en', 'Viewed one million five hundred thousand times.'),
     ])
     def test_read_as_a_count(self, text, lang, out):
@@ -1256,7 +1261,9 @@ class TestCountWords:
         assert len(spans) == 1 and spans[0] in out
 
     @pytest.mark.parametrize('text', [
-        'For ticket 12345 customers can call us.', 'Untuk akaun 12345 pelanggan perlu tunggu.', 'Hubungi 15999 pelanggan boleh bercakap.',
+        'For ticket 12345 customers can call us.', 'Ticket ref. 12345 points to a billing issue.', 'Error 10054 points to a connection issue.',
+        'It shows 10054 points to a fault.', 'Ticket No. 12345 points to a billing issue.', 'Untuk akaun no. 12345 pelanggan perlu tunggu.',
+        'For hotline 15999 customers can call anytime.', 'Untuk akaun 12345 pelanggan perlu tunggu.', 'Hubungi 15999 pelanggan boleh bercakap.',
         'In 2024 customers paid less.', 'By 2024 customers paid less.', 'From 2020 to 2024 customers paid less.', 'Pada tahun 2024 pelanggan membayar kurang.', 'Your order number is 12345 people say.', 'You have 12 points.',
         'You have 01234 points.', 'You have 10000.5 points.', 'Ref 12345 units.', 'Call 019-777 7777 customers.', 'Version 1.10000 users.',
         'Your code is 10000.', 'RM10000 points.', 'It is 12345 unit 5.', '您有10000 points。', 'The code is 1 2 3 4 5 points.'])
