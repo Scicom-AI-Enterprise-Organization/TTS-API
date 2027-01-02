@@ -732,6 +732,45 @@ def ringgit_words(text, lang, spans=None):
     return _RINGGIT.sub(spoken, text)
 
 
+# A count of things is read here as well, for the same reason: "You have 12345 points" came back digit by digit, in
+# pairs ("dua belas tiga puluh empat lima pelanggan") or half in the other language, in 56 of 144 readings with an
+# agent's prompt (live, 2027-01-02; 8 of 144 with a comma in the number). The word after the number says it is a count.
+_COUNT_NOUN = (r'(?:(?:reward|loyalty|bonus|extra|more|new|total|active|unique|separate|different|remaining|registered) ){0,2}'
+               r'(?:(?P<ms>mata|kali|(?P<who>pelanggan|pengguna|orang|langganan))|points?|(?P<people>customers?|users?|people|subscribers?)|times|views?|units?)'
+               r'(?![a-z-])(?! ?[\d@/])')
+_COUNT = re.compile(rf'(?i){_AMOUNT_BEFORE}(?<!\d )(?P<n>\d{{1,3}}(?:,\d{{3}})+|[1-9]\d{{2,8}})(?P<to> (?:to|hingga|sampai) (?P<m>\d{{1,3}}(?:,\d{{3}})+|[1-9]\d{{2,8}}))? (?={_COUNT_NOUN})')
+# "For ticket 12345 customers can ...", "hubungi 15999 pelanggan ...": the number belongs to the word before it.
+_NOT_A_COUNT = re.compile(
+    r'(?i)(?<![a-z])(?:accounts?|akaun|acc|tickets?|tiket|orders?|pesanan|reference|rujukan|ref|numbers?|nombor|no\.?|num|codes?|kod|id|pin|otp|tac|'
+    r'password|invoice|invois|case|kes|reports?|laporan|serial|siri|booking|tempahan|tracking|policy|polisi|postcode|poskod|call|dial|dail|hubungi|'
+    r'telefon|phone|sms|year|tahun|in|since|sejak|model|room|bilik|block|blok|lot|unit|page|form|borang)[:#]?'
+    r'(?: (?:is|ialah|adalah|anda|awak|ini|itu))*[:,]? ?$')
+
+
+def count_words(text, lang, spans=None):
+    """"12345 points", "10,000 pelanggan" and "1000 to 2000 users" with the number in words: Malay before a Malay noun,
+    else the language of the sentence, else `lang`, the language of the call ('en' or 'ms'; any other changes nothing).
+    A number after a word that names it ("ticket 12345 customers ...") or that may be a year is left to the LLM."""
+    if lang not in _RANGE_WORD or not text or _HAN_CHAR.search(text) or re.search('[஀-௿]', text):
+        return text
+    from app.spoken_normalizer.numbers import cardinal
+
+    def spoken(m):
+        before = re.split(r'[.?!;]\s', text[:m.start()])[-1]
+        year = (m.group('who') or m.group('people')) and all(
+            re.fullmatch(r'(?:19[5-9]|20[0-4])\d', n) for n in (m.group('n'), m.group('m')) if n)     # "by 2024 customers ..."
+        if year or _NOT_A_COUNT.search(before):
+            return m.group(0)
+        said = 'ms' if m.group('ms') else sentence_language(text) or lang
+        out = cardinal(int(m.group('n').replace(',', '')), said).replace('-', ' ')
+        if m.group('to'):
+            out += f' {_RANGE_WORD[said]} ' + cardinal(int(m.group('m').replace(',', '')), said).replace('-', ' ')
+        if spans is not None:
+            spans.append(out)
+        return out + ' '
+    return _COUNT.sub(spoken, text)
+
+
 # A phone number written in groups is spelled out by rule too, with a pause between its groups:
 # 019-2222 2222 -> "zero one nine, two two two two, two two two two". Over 80 made-up numbers
 # with repeated digits (2026-12-28) the LLM wrote a digit too many or too few in 5, and in one

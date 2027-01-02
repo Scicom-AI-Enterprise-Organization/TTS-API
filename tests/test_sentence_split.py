@@ -593,7 +593,7 @@ def test_llm_readback_before_length_guard(api, monkeypatch, tmp_path, reject):
     monkeypatch.setattr(norm, "OPENAI_BASE_URL", "http://normalizer.invalid")
     monkeypatch.setattr(norm, "OPENAI_MODEL_NAME", "test")
     for name in ("NormalizerMode", "LLMNormalizerError", "needs_normalization", "ic_words",
-                 "phone_words", "ringgit_words", "date_words", "plain_capitals", "names_in_capitals",
+                 "phone_words", "ringgit_words", "count_words", "date_words", "plain_capitals", "names_in_capitals",
                  "sayable_capitals", "parent_words", "voice_spelling", "mail_words", "fallback_language",
                  "prompt_language", "code_words", "sentence_language", "quoted_monthly_bill"):
         api[name] = getattr(norm, name)

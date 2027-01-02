@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field, AliasChoices
 from huggingface_hub import hf_hub_download
 from app.normalizer import load as load_normalizer, to_cardinal
 from app.normalizer.chinese import normalize_chinese, is_chinese_dominant, CJK_RE, KANA_RE
-from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, phone_words, ringgit_words, plain_capitals,
+from app.llm_normalizer import (llm_normalize, needs_normalization, has_unspoken, ic_words, phone_words, ringgit_words, count_words, plain_capitals,
                                 parent_words, mail_words, date_words, names_in_capitals, sayable_capitals, voice_spelling,
                                 LLMNormalizerError, NormalizerMode, fallback_language, prompt_language, code_words,
                                 sentence_language, quoted_monthly_bill)
@@ -1955,6 +1955,7 @@ async def normalize_request_text(data, fallback_to_rule=False, context=()):
                 s = ringgit_words(s, call, spans)     # the agent's prompt made the LLM read some prices digit by digit
                 codes = []        # digit runs written one digit at a time; the reply must say them so
                 s = code_words(dictation_words(s, context, codes, prompt), codes, call)
+                s = count_words(s, call, spans)       # after the codes: "12345 points" was read digit by digit too
                 if prompt is None or call:        # read by rule; any other prompt may want it differently
                     if call != 'zh':              # the rules have no Chinese words: the LLM reads those
                         s = date_words(phone_words(ic_words(s, context, spans, call), context, spans, call), context, call)

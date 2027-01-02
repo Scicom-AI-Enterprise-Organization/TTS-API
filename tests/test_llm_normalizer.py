@@ -32,7 +32,7 @@ from app.llm_normalizer import (ic_words, parent_words, phone_words, plain_capit
     number_language,
     context_language,
     fallback_language,
-    ringgit_words, quoted_monthly_bill,
+    ringgit_words, count_words, quoted_monthly_bill,
     postcode_readings,
     unit_readings,
     unit_hint,
@@ -1233,3 +1233,37 @@ class TestParentWords:
         spans = []
         parent_words('Kavitha a/p Rajendran', spans)
         assert spans == ['anak perempuan']
+
+
+class TestCountWords:
+    """"12345 points" in a call with an agent's prompt is a count (live 2027-01-02: 56 of 144 read wrong)."""
+
+    @pytest.mark.parametrize('text, lang, out', [
+        ('Your account has 10000 points.', 'en', 'Your account has ten thousand points.'),
+        ('You have 12,345 reward points left.', 'en', 'You have twelve thousand three hundred forty five reward points left.'),
+        ('Anda ada 88888 mata ganjaran lagi.', 'ms', 'Anda ada lapan puluh lapan ribu lapan ratus lapan puluh lapan mata ganjaran lagi.'),
+        ('Tawaran ini untuk 12345 pelanggan pertama.', 'ms', 'Tawaran ini untuk dua belas ribu tiga ratus empat puluh lima pelanggan pertama.'),
+        ('Akaun anda telah guna 1000 unit.', 'ms', 'Akaun anda telah guna seribu unit.'),
+        ('Anda ada 1500 mata.', 'en', 'Anda ada seribu lima ratus mata.'),
+        ('It is for 1000 to 2000 users.', 'en', 'It is for one thousand to two thousand users.'),
+        ('You have 2000 points.', 'en', 'You have two thousand points.'),
+        ('Anda ada 2024 mata.', 'ms', 'Anda ada dua ribu dua puluh empat mata.'),
+        ('Viewed 1500000 times.', 'en', 'Viewed one million five hundred thousand times.'),
+    ])
+    def test_read_as_a_count(self, text, lang, out):
+        spans = []
+        assert count_words(text, lang, spans) == out
+        assert len(spans) == 1 and spans[0] in out
+
+    @pytest.mark.parametrize('text', [
+        'For ticket 12345 customers can call us.', 'Untuk akaun 12345 pelanggan perlu tunggu.', 'Hubungi 15999 pelanggan boleh bercakap.',
+        'In 2024 customers paid less.', 'By 2024 customers paid less.', 'From 2020 to 2024 customers paid less.', 'Pada tahun 2024 pelanggan membayar kurang.', 'Your order number is 12345 people say.', 'You have 12 points.',
+        'You have 01234 points.', 'You have 10000.5 points.', 'Ref 12345 units.', 'Call 019-777 7777 customers.', 'Version 1.10000 users.',
+        'Your code is 10000.', 'RM10000 points.', 'It is 12345 unit 5.', '您有10000 points。', 'The code is 1 2 3 4 5 points.'])
+    @pytest.mark.parametrize('lang', ['en', 'ms'])
+    def test_anything_else_is_left_alone(self, text, lang):
+        assert count_words(text, lang) == text
+
+    @pytest.mark.parametrize('lang', [None, 'zh', 'ta'])
+    def test_only_in_a_call_in_english_or_malay(self, lang):
+        assert count_words('You have 10000 points.', lang) == 'You have 10000 points.'

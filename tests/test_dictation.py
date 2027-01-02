@@ -320,3 +320,20 @@ def test_codes_of_two_passes_stay_in_the_order_of_the_text(text, said, want):
     codes = []
     dictation_words(text, (), codes, AGENT)
     assert codes == want and not code_changed(codes, said)
+
+
+@pytest.mark.parametrize('text', [
+    '100 is the promo code discount.', '500 is the order number limit for today.', '1500 is your account number balance.',
+    'Your outstanding amount for this account number is 1028834000.', 'Jumlah tunggakan untuk nombor akaun ini ialah 1028834000.',
+    'The balance on your account number is 1028834000.'])
+def test_an_amount_next_to_a_label_is_not_a_code(text):
+    assert dictation_words(text) == text
+
+
+@pytest.mark.parametrize('text, code', [
+    ('1500 is your PIN.', '1500'), ('2024 is your verification code, okay?', '2024'), ('10000 ialah kod pengesahan anda.', '10000'),
+    ('2024 is your verification code and it expires soon.', '2024'), ('1500 is your PIN which expires today.', '1500'),
+    ('Your bill account number is 1028834000.', '1028834000'), ('The payment for account number 1028834000 is late.', '1028834000'),
+    ('Nombor akaun bil anda 1028834000.', None)])
+def test_a_label_still_makes_a_code(text, code):
+    assert dictation_words(text) == (text.replace(code, ' '.join(code)) if code else text)
