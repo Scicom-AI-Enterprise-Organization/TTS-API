@@ -270,6 +270,8 @@ def test_code_with_a_digit_too_many_or_too_few(codes, reply, bad):
     ('Your OTP is 1500 valid for five minutes.', '1500'), ('Kod OTP anda 2024 hanya sah selama lima minit.', '2024'),
     ('Your one-time password is 2000.', '2000'), ('The price for order number 2000 is fixed.', '2000'),
     ('Your balance is RM50 and your code is 10000.', '10000'), ('Just to confirm your reference number is 10000, right?', '10000'),
+    ('The code I sent you is 5000.', '5000'), ('Okay, so your new PIN is 2000, right?', '2000'), ('The refund for order number 2000 is done.', '2000'),
+    ('Baik, jadi nombor akaun yang puan beri ialah 7000000?', '7000000'), ('Kod yang saya hantar tadi ialah 5000.', '5000'),
     ('10000 ialah kod pengesahan anda.', '10000'), ('OTP anda 100000 sah untuk 5 minit.', '100000'),
 ])
 def test_a_labelled_number_is_a_code(prompt, text, code):
@@ -284,6 +286,11 @@ def test_a_labelled_number_is_a_code(prompt, text, code):
     'The price after applying the promo code is 1500.', 'Diskaun bagi setiap kod ialah 100.', 'The discount with this code is 500.',
     'The number of customers who used this code is 300.', 'The time to enter your code is 120 to 180 seconds.',
     'Harga selepas guna kod promosi ialah 1500.', 'Masa untuk masukkan kod ialah 300.', 'The maximum length of the code is 100.',
+    'Your last payment on this account number was 1500 on Monday.', 'The refund for this booking number is 1500.',
+    'Tunggakan bagi nombor akaun ini ialah 1500.', 'Bayaran untuk nombor akaun ini ialah 1500.', 'Bayaran nombor akaun ini 1500.',
+    'Your bill for this account number is 1500.', 'Pulangan tunai dengan kod ini ialah 100.', 'Baki nombor akaun anda 1500.',
+    'The year you last changed your PIN was 2024.', 'The last time you changed your PIN was 2024.', 'On this account number, 1500 is due.',
+    'Tahun terakhir anda menukar PIN ialah 2024.', 'The PIN you changed in 2024 is fine.', 'The payment of 1500 is your order number minimum.',
     'The ticket is 300.', 'Your order total is 1500.', 'The code is 300 characters long.', 'Your code costs 500.',
     'Laporan 2024 sudah siap.', 'Harga kod itu 300.', 'Bilangan kod ialah 300.', 'Kod itu 2000 aksara.',
     'Masukkan kod dalam masa 300 saat.', '2000 is the code limit.', 'Ada 1500 tiket lagi.', 'Baki akaun anda ialah 10000.',

@@ -106,23 +106,25 @@ _NO = r'(?:numbers?|no\.?|num|id)'
 _KIND = r'(?:accounts?|akaun|ticket|tiket|reference|rujukan|ref|orders?|pesanan|serial|siri|case|kes|reports?|laporan|tracking|booking|tempahan|invoice|invois|customer|pelanggan)'
 _CODE_NAME = rf'(?:(?:{_KIND} )?(?:codes?|kod)(?: (?:pos|pengesahan|rujukan|promosi|keselamatan))?|otp|tac|pin|(?:one[- ]time )?password|kata laluan|{_KIND} {_NO}|(?:nombor|no\.?|id) {_KIND})'
 _CODE_BEFORE = re.compile(
-    rf'(?i)(?<![a-z-]){_CODE_NAME}(?:nya)?(?:[:,]|(?: (?:number|no\.?|is|was|as|ialah|adalah|iaitu|anda|awak|encik|puan|cik|tuan|saya|'
-    r'you|have|gave|ini|itu|tadi)){1,4}:?)? ?$')
+    rf'(?i)(?<![a-z-]){_CODE_NAME}(?:nya)?(?P<link>[:,]|(?: (?:number|no\.?|is|was|as|ialah|adalah|iaitu|anda|awak|encik|puan|cik|tuan|saya|'
+    r'you|we|i|me|have|gave|sent|entered|beri|berikan|hantar|masukkan|ini|itu|tadi|yang|that)){1,6}:?)? ?$')
 _CODE_BEHIND = re.compile(rf'(?i) (?:is|was|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])(?! (?:of|for|limit|had)(?![a-z]))')
 _CODE_GOES_ON = re.compile(r'(?i) (?:sah|telah|sudah|akan|hanya|expires|has|will|which|that|yang|but|tetapi|so|jadi|if|when|while|because|valid|only|'
                            r'jika|kalau|apabila|bila|kerana|sebab|seperti|supaya)(?![a-z])')
 _COUNTED = re.compile(r'(?i) ?(?:ringgit|sen|dollars?|points?|mata|customers?|pelanggan|users?|pengguna|units?|people|orang|times|kali|views?|'
                       r'million|billion|juta|bilion|ribu|thousand)(?![a-z])')
 _RANGE = re.compile(r'(?i) ?(?:to|until|hingga|sampai|ke|-|–) ?(?:RM ?)?\d')
-_COPULA = re.compile(r'(?i)(?<![a-z])(?:is|was|ialah|adalah)(?![a-z])')
 _CLAUSE = re.compile(r'(?i)[,;:.?!]\s|(?<![a-z])(?:and|but|so|dan|tetapi|jadi)(?![a-z])')
-# "the price after applying the promo code is 1500", "diskaun bagi setiap kod ialah 100": the number belongs to the first noun
-_WORTH = re.compile(
-    r'(?i)(?<![a-z])(?:prices?|costs?|fees?|harga|caj|charges?|yuran|amount|jumlah|total|sum|bilangan|number of|how many|how much|berapa|'
-    r'discount|diskaun|rebate|rebat|savings?|values?|nilai|worth|balance|baki|credits?|kredit|points?|mata|limit|had|minimum|maximum|maksimum|'
-    r'length|panjang|duration|tempoh|(?:time|masa) (?:to|for|limit|left|untuk|bagi)|customers?|pelanggan (?:yang|dengan)|'
-    r'after|selepas|per|each|every|setiap|using|who)(?![a-z])')
-_WORTH_OF_IT = re.compile(rf'{_WORTH.pattern} ?$')
+_PRICE_OF = re.compile(r'(?i)(?<![a-z])(?:prices?|costs?|fees?|harga|caj|yuran|amount|jumlah|total|bilangan|number of|how many|berapa|nilai|value) ?$')
+# What may come before the label in its clause. In "the refund for this booking number is 1500" and "the last time you changed
+# your PIN was 2024" the number belongs to the refund and the time, and no list of such nouns is ever complete: so the clause
+# has to be about the code, with nothing in front of it but these. Anything else is left to the LLM, as before.
+_OPENER = _FILLER | frozenset('''
+your my our his her their new old temporary current latest first second next other same full secret here there here's it's that's i've we've
+code kod verification security promo promotion activation confirmation redemption voucher access reset digit digits sms email system
+four five six three two one okey oh ah hi hello well now actually found see check read spell give note
+ni tu baru lama sementara semasa terkini pertama kedua penuh rahsia berikut punya milik ada jumpa semak catat boleh
+'''.split())
 _LONG_NUMBER = re.compile(_NUMBER.pattern.replace('{3,8}', '{3,16}'))
 
 
@@ -135,14 +137,18 @@ def _labelled(m):
     if _RANGE.match(text, end):
         return False                            # "120 to 180 seconds"
     label = _CODE_BEFORE.search(before)
-    if not label:
-        return bool(_CODE_BEHIND.match(text, end)) and not _QUANTITY.search(before.rstrip())
-    if long:
-        return not _COUNTED.match(text, end)
-    subject = _CLAUSE.split(before[:label.start()])[-1]
-    if _WORTH_OF_IT.search(subject) or _COPULA.search(label.group(0)) and _WORTH.search(subject):
+    behind = not label and _CODE_BEHIND.match(text, end)
+    if not label and not behind:
         return False
-    return bool(_AFTER_CODE.match(text, end) or _CODE_GOES_ON.match(text, end))
+    if label and long:
+        return not _COUNTED.match(text, end)
+    subject = _CLAUSE.split(before[:label.start()] if label else before)[-1]
+    if behind or label.group('link'):
+        if not all(w in _OPENER for w in re.findall(r"[a-z0-9']+", subject.lower())):
+            return False
+    elif _PRICE_OF.search(subject):
+        return False                            # "harga kod 300"; "the refund for order number 2000" names the order
+    return bool(behind or _AFTER_CODE.match(text, end) or _CODE_GOES_ON.match(text, end))
 
 
 def _in_order(text, codes):
