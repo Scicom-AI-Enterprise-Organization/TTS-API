@@ -97,6 +97,35 @@ _AFTER_CODE = re.compile(
     r'dalam|pada|untuk|dari|daripada|dengan|sebagai|ialah|adalah|dan|atau|ya|betul|kan|di|ini|itu|tadi|semula|lagi|tidak|tak)(?![a-z]))')
 _CLOCK = re.compile(r'(?:[01]\d|2[0-3])[0-5]\d')
 _CLOCK_CUE = re.compile(r"(?i)(?<![a-z])(?:pukul|jam|time|masa|waktu|hours?|hrs|o'clock|flight|penerbangan|berlepas|tiba|depart\w*|arriv\w*|appointment|temu janji|slot)(?![a-z])")
+# A number that its own sentence calls a code: "your code is 10000", "nombor rujukan anda 2024", "1500 is your PIN".
+# A round number or a year was left to the LLM, which may take it for an amount. With an agent's prompt it read 191 of
+# 192 digit by digit, and the last lost a digit (1028834000) that no check could see, because a long number that ends
+# in 000 may be an amount; without a prompt it read 18 of 48 as an amount ("two thousand"). Live, 2027-01-02. Only
+# words that name a code count: "ticket", "order" and "account" need "number" with them ("the ticket is 300").
+_NO = r'(?:numbers?|no\.?|num|id)'
+_KIND = r'(?:accounts?|akaun|ticket|tiket|reference|rujukan|ref|orders?|pesanan|serial|siri|case|kes|reports?|laporan|tracking|booking|tempahan|invoice|invois|customer|pelanggan)'
+_CODE_NAME = rf'(?:(?:{_KIND} )?(?:codes?|kod)(?: (?:pos|pengesahan|rujukan|promosi|keselamatan))?|otp|tac|pin|{_KIND} {_NO}|(?:nombor|no\.?|id) {_KIND})'
+_CODE_BEFORE = re.compile(
+    rf'(?i)(?<![a-z-]){_CODE_NAME}(?:nya)?(?:[:,]|(?: (?:number|no\.?|is|was|as|ialah|adalah|iaitu|anda|awak|encik|puan|cik|tuan|saya|'
+    r'you|have|gave|ini|itu|tadi)){1,4}:?)? ?$')
+_CODE_BEHIND = re.compile(rf'(?i) (?:is|was|ialah|adalah) (?:(?:your|the|my|our) )?(?:[a-z]+ )?{_CODE_NAME}(?![a-z-])(?! (?:of|for|limit|had)(?![a-z]))')
+_CODE_GOES_ON = re.compile(r'(?i) (?:sah|telah|sudah|akan|expires|has|will|which|that|yang|but|tetapi|so|jadi)(?![a-z])')
+_WORTH = re.compile(r'(?i)(?<![a-z])(?:price|cost|fee|harga|caj|yuran|amount|jumlah|total|bilangan|number of|how many|berapa)(?: [a-z]+){0,3} ?$')
+_LONG_NUMBER = re.compile(_NUMBER.pattern.replace('{3,8}', '{3,16}'))
+
+
+def _labelled(m):
+    """Does the sentence itself call the number of match `m` a code?"""
+    if len(m.group(0)) > 8 and not m.group(0).endswith('000'):
+        return False                            # the reply check has these
+    before = m.string[:m.start()]
+    label = _CODE_BEFORE.search(before)
+    if label:
+        return (not _WORTH.search(before[:label.start()])
+                and bool(_AFTER_CODE.match(m.string, m.end()) or _CODE_GOES_ON.match(m.string, m.end())))
+    return bool(_CODE_BEHIND.match(m.string, m.end())) and not _QUANTITY.search(before.rstrip())
+
+
 _TWO_PAIRS = re.compile(r'(?<![\w.,/:-])(\d\d)-(\d\d)(?![\w/:-])(?!\.\d)')         # "Okay, 53-63."
 
 
@@ -208,6 +237,10 @@ def dictation_words(text, context=(), codes=None, prompt=None):
         last = _LAST_DIGITS.search(part) and not any(m.group('other') for m in _CUE.finditer(part))
 
         def number(m):
+            if _labelled(m):
+                return _spaced(m.group(0), codes)
+            if len(m.group(0)) > 8:
+                return m.group(0)
             ending = _ENDING.search(m.string[:m.start()])
             if ending and _MAYBE_AMOUNT.fullmatch(m.group(0)) and not any(
                     c.group('code') and not _ENDING_WORD.fullmatch(c.group('code')) for c in _CUE.finditer(part)):
@@ -218,7 +251,7 @@ def dictation_words(text, context=(), codes=None, prompt=None):
             if last or ending or (bare or wide) and _is_code(m.group(0), turns, others):
                 return _spaced(m.group(0), codes)
             return m.group(0)
-        parts[i] = _NUMBER.sub(number, part)
+        parts[i] = _LONG_NUMBER.sub(number, part)
         if bare and _says_code(turns):
             parts[i] = _TWO_PAIRS.sub(lambda m: _spaced(m.group(1) + m.group(2), codes), parts[i])
         turns.append(part)

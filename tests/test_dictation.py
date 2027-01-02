@@ -221,7 +221,8 @@ def test_a_code_in_a_longer_sentence(text, out):
     codes = []
     assert dictation_words(text, (), codes, AGENT) == out
     assert codes
-    assert dictation_words(text) == text                  # with no prompt the LLM reads it right by itself
+    # with no prompt the LLM reads it right by itself; one whose label says what it is is written out all the same
+    assert dictation_words(text) == (out if 'invoice no.' in text else text)
 
 
 @pytest.mark.parametrize('text', [
@@ -254,3 +255,41 @@ def test_the_call_decides_in_longer_sentences_too():
 ])
 def test_code_with_a_digit_too_many_or_too_few(codes, reply, bad):
     assert code_changed(codes, reply) == bad
+
+
+@pytest.mark.parametrize('prompt', [None, AGENT])
+@pytest.mark.parametrize('text, code', [
+    ('Your code is 10000.', '10000'), ('Your reference number is 2000, is that right?', '2000'),
+    ('The OTP is 300 and expires in 2 minutes.', '300'), ('I have your ticket number as 1500.', '1500'),
+    ('Okay, order number 250, let me check.', '250'), ('Your PIN is 2024, please keep it safe.', '2024'),
+    ('1500 is your verification code.', '1500'), ('Your account number: 7000000.', '7000000'),
+    ('Kod anda ialah 2024.', '2024'), ('Nombor rujukan anda ialah 1028834000, betul?', '1028834000'),
+    ('OTP anda 50010 dan sah untuk 2 minit.', '50010'), ('Nombor akaun puan 2024, betul ke?', '2024'),
+    ('10000 ialah kod pengesahan anda.', '10000'), ('OTP anda 100000 sah untuk 5 minit.', '100000'),
+])
+def test_a_labelled_number_is_a_code(prompt, text, code):
+    codes = []
+    assert dictation_words(text, (), codes, prompt) == text.replace(code, ' '.join(code)) and codes == [code]
+
+
+@pytest.mark.parametrize('text', [
+    'Your account has 10000 points.', 'Your order of 5000 units is on the way.', 'The report for 2024 is ready.',
+    'Your account was opened in 2024.', 'There are 1500 tickets left.', 'The number of customers is 10000.',
+    'Use the code to get 5000 points.', 'Enter the code within 300 seconds.', 'We sent the code to 2000 customers.',
+    'The ticket is 300.', 'Your order total is 1500.', 'The code is 300 characters long.', 'Your code costs 500.',
+    'Laporan 2024 sudah siap.', 'Harga kod itu 300.', 'Bilangan kod ialah 300.', 'Kod itu 2000 aksara.',
+    'Masukkan kod dalam masa 300 saat.', '2000 is the code limit.', 'Ada 1500 tiket lagi.', 'Baki akaun anda ialah 10000.',
+])
+def test_an_amount_next_to_such_a_word_is_not(text):
+    codes = []
+    assert dictation_words(text, (), codes, None) == text and codes == []
+
+
+def test_codes_stay_in_the_order_of_the_text():
+    codes = []
+    dictation_words('Your account number is 6937 and your code is 10000.', (), codes, AGENT)
+    assert codes == ['6937', '10000']
+
+
+def test_a_prompt_that_says_otherwise_decides():
+    assert dictation_words('Your code is 10000.', (), [], 'This is a price.') == 'Your code is 10000.'
